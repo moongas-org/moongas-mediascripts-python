@@ -2232,7 +2232,7 @@ def test_invalid_catalogue_response_not_retried(
     network.assert_called_once()
 
 
-def test_empty_search_does_not_broaden_or_select(
+def test_empty_track_search_broadens_without_selecting_if_still_empty(
     tmp_path: Path,
     release: dict[str, object],
     monkeypatch: pytest.MonkeyPatch,
@@ -2240,11 +2240,132 @@ def test_empty_search_does_not_broaden_or_select(
     source = tmp_path / "todo.txt"
     source.write_text("Converter - Conquerer\n")
     client, network = install_lookup(monkeypatch, release, kind="track")
-    network.side_effect = [BytesIO(b'{"recordings": []}')]
+    network.side_effect = [BytesIO(b'{"recordings": []}'), BytesIO(b'{"recordings": []}')]
     assert not populate.main_loop(source, tmp_path / "Music")
-    assert network.call_count == 1
+    assert network.call_count == 2
+    queries = [parse_qs(urlsplit(call.args[0].full_url).query)["query"][0] for call in network.call_args_list]
+    assert queries == ['artist:"Artist" AND recording:"Album"', 'recording:"Album"']
     assert client.chat.completions.create.call_count == 1
     assert source.read_text() == "Converter - Conquerer\n"
+
+
+@pytest.mark.parametrize("year_search_finds_match", [True, False])
+def test_track_search_falls_back_for_compilation_credit(
+    tmp_path: Path, release: dict[str, object], monkeypatch: pytest.MonkeyPatch, year_search_finds_match: bool,
+) -> None:
+    source = tmp_path / "todo.txt"
+    source.write_text('Kool DJ Red Alert - "Red Alert Chant" (1990)\n')
+    client, network = install_lookup(monkeypatch, release, kind="track")
+    client.chat.completions.create.side_effect = model_client(
+        'kind: track\nartist: Kool DJ Red Alert\ntitle: Red Alert Chant',
+        'option: 1\ngenre: Classic Rock',
+    ).chat.completions.create.side_effect
+    release["title"] = "Let's Make It Happen"
+    release["date"] = "1990"
+    release["artist-credit"] = [{"name": "Kool DJ Red Alert"}]
+    media = cast(list[dict[str, object]], release["media"])
+    tracks = cast(list[dict[str, object]], media[0]["tracks"])
+    tracks[0]["title"] = "Red Alert Chant"
+    tracks[0]["artist-credit"] = [{"name": "DJ Premiere"}]
+    candidate = {
+        "id": RECORDING_ID,
+        "title": "Red Alert Chant",
+        "artist-credit": [{"name": "DJ Premiere"}],
+        "releases": [{"id": RELEASE_ID, "title": "Let's Make It Happen", "date": "1990",
+                      "artist-credit": [{"name": "Kool DJ Red Alert"}]}],
+    }
+    network.side_effect = [
+        BytesIO(b'{"recordings": []}'),
+        *([] if year_search_finds_match else [BytesIO(b'{"recordings": []}')]),
+        BytesIO(json.dumps({"recordings": [candidate]}).encode()),
+        BytesIO(json.dumps(release).encode()),
+    ]
+    assert populate.main_loop(source, tmp_path / "Music")
+    search_calls = network.call_args_list[:-1]
+    queries = [parse_qs(urlsplit(call.args[0].full_url).query)["query"][0] for call in search_calls]
+    assert queries[:2] == [
+        'artist:"Kool DJ Red Alert" AND recording:"Red Alert Chant"',
+        'recording:"Red Alert Chant" AND date:[1990 TO 1990-12-31]',
+    ]
+    assert queries[2:] == ([] if year_search_finds_match else ['recording:"Red Alert Chant"'])
+    selection_prompt = client.chat.completions.create.call_args_list[1].kwargs["messages"][1]["content"]
+    assert "Kool DJ Red Alert" in selection_prompt and "DJ Premiere" in selection_prompt
+    files = list((tmp_path / "Music").rglob("*.yml"))
+    assert len(files) == 1
+    data = _track_data(files[0].read_text())
+    assert data["artist"] == "DJ Premiere"
+    assert data["albumartist"] == "Kool DJ Red Alert"
+    assert data["year"] == 1990
+    assert source.read_text() == ""
+
+
+@pytest.mark.parametrize(
+    ("text", "title", "expected_query"),
+    [
+        ("Artist - 1990", "1990", 'recording:"1990"'),
+        ("Artist - Title 1990 1991", "Title", 'recording:"Title"'),
+        ("Artist - Title 1990", "Title", 'recording:"Title" AND date:[1990 TO 1990-12-31]'),
+    ],
+)
+def test_broadened_search_uses_only_unambiguous_request_years(
+    text: str, title: str, expected_query: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = model_client(f"kind: track\nartist: Artist\ntitle: '{title}'")
+    network = MagicMock(side_effect=[BytesIO(b'{"recordings": []}') for _ in range(3)])
+    monkeypatch.setattr(catalogue_http, "urlopen", network)
+    monkeypatch.setattr(populate.time, "sleep", MagicMock())
+    with pytest.raises(populate.NoCatalogueMatch):
+        populate.resolve_request(text, cast(OpenAI, client), populate.MusicBrainz())
+    assert parse_qs(urlsplit(network.call_args_list[1].args[0].full_url).query)["query"] == [expected_query]
+    if "date:" in expected_query:
+        assert network.call_count == 3
+        assert parse_qs(urlsplit(network.call_args_list[2].args[0].full_url).query)["query"] == [f'recording:"{title}"']
+    else:
+        assert network.call_count == 2
+
+
+def test_broadened_track_search_can_be_rejected(
+    tmp_path: Path, release: dict[str, object], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = tmp_path / "todo.txt"
+    source.write_text("Artist - First (1990)\n")
+    client, network = install_lookup(monkeypatch, release, kind="track")
+    client.chat.completions.create.side_effect = model_client(
+        "kind: track\nartist: Artist\ntitle: First",
+        "error: No convincing match",
+    ).chat.completions.create.side_effect
+    network.side_effect = [
+        BytesIO(b'{"recordings": []}'),
+        BytesIO(b'{"recordings": []}'),
+        BytesIO(json.dumps({"recordings": [{"id": RECORDING_ID, "title": "First",
+                                            "releases": [{"id": RELEASE_ID, "date": "2000"}]}]}).encode()),
+    ]
+    assert not populate.main_loop(source, tmp_path / "Music")
+    assert network.call_count == 3
+    assert source.read_text() == "Artist - First (1990)\n"
+    assert not (tmp_path / "Music").exists()
+
+
+def test_invalid_broadened_search_response_does_not_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = model_client("kind: track\nartist: Artist\ntitle: First")
+    network = MagicMock(side_effect=[BytesIO(b'{"recordings": []}'), BytesIO(b'{"error": "failed"}')])
+    monkeypatch.setattr(catalogue_http, "urlopen", network)
+    monkeypatch.setattr(populate.time, "sleep", MagicMock())
+    with pytest.raises(ValueError, match="MusicBrainz search error"):
+        populate.resolve_request("Artist - First (1990)", cast(OpenAI, client), populate.MusicBrainz())
+    assert network.call_count == 2
+    assert client.chat.completions.create.call_count == 1
+
+
+def test_empty_album_request_does_not_broaden(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = model_client("kind: album\nartist: Artist\ntitle: Album")
+    network = MagicMock(return_value=BytesIO(b'{"releases": []}'))
+    monkeypatch.setattr(catalogue_http, "urlopen", network)
+    with pytest.raises(populate.NoCatalogueMatch):
+        populate.resolve_request("Artist - Album (album)", cast(OpenAI, client), populate.MusicBrainz())
+    network.assert_called_once()
 
 
 def test_release_query_is_minimal_and_encoded_once(monkeypatch: pytest.MonkeyPatch) -> None:

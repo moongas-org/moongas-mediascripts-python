@@ -81,7 +81,10 @@ Return ONLY a YAML mapping with option (the integer number of one supplied optio
 and, if known, genre (one exact value from: {", ".join(genre.value for genre in Genre)}).
 Do not include markdown fences or explanatory prose. Broader search results may
 include unrelated artists or recordings: reject those, even if they rank first.
-Respect artist, version, edition and year in the original request.
+The requested artist may be the release or compilation artist rather than the
+recording artist. Accept a different recording artist only when the supplied
+release or recording details convincingly connect it to the request.
+Respect version, edition and year in the original request.
 Prefer an original official release when unspecified.
 For an album, choose a complete release, not a recording or release group.
 If no convincing match exists, return ONLY error: <reason>. If genre is unknown, omit it.
@@ -268,12 +271,16 @@ def ask_model(client: OpenAI, system: str, prompt: str) -> dict[str, object]:
 
 def search_candidates(
     catalogue: MusicBrainz, entity: str, artist: str, title: str, *, title_terms: list[str] | None = None,
+    without_artist: bool = False, year: int | None = None,
 ) -> list[dict[str, object]]:
-    clauses = [f"artist:{lucene_phrase(artist)}"]
+    clauses = [] if without_artist else [f"artist:{lucene_phrase(artist)}"]
     clauses.extend(f"{entity}:{lucene_phrase(term)}" for term in (title_terms or [title]))
+    if year is not None:
+        clauses.append(f"date:[{year} TO {year}-12-31]")
     query = " AND ".join(clauses)
-    logger.info("MusicBrainz search: %s; artist filter retained; no fuzzy terms",
-                "key title tokens" if title_terms else "full quoted title")
+    logger.info("MusicBrainz search: %s; artist filter %s; year=%s; no fuzzy terms",
+                "key title tokens" if title_terms else "full quoted title",
+                "removed" if without_artist else "retained", year if year is not None else "unspecified")
     result = catalogue.get(entity, query=query, limit="10")
     if "error" in result:
         raise ValueError(f"MusicBrainz search error: {result['error']}")
@@ -412,7 +419,25 @@ def resolve_request(
     else:
         title = text_field(intent, "title")
         entity = "recording" if kind == "track" else "release"
-        candidates = search_candidates(catalogue, entity, artist, title)
+        try:
+            candidates = search_candidates(catalogue, entity, artist, title)
+        except NoCatalogueMatch:
+            if kind != "track":
+                raise
+            # Do not mistake a year in the track title itself for a release year.
+            request_without_title = re.sub(re.escape(title), "", text, flags=re.IGNORECASE)
+            years: set[str] = (
+                set(re.findall(r"(?<!\d)(?:18|19|20)\d{2}(?!\d)", request_without_title)) if not url_kind else set()
+            )
+            year = int(years.pop()) if len(years) == 1 else None
+            logger.info("No artist-filtered recording matches; retrying without artist filter")
+            try:
+                candidates = search_candidates(catalogue, entity, artist, title, without_artist=True, year=year)
+            except NoCatalogueMatch:
+                if year is None:
+                    raise
+                logger.info("No recordings found for requested year; retrying by title alone")
+                candidates = search_candidates(catalogue, entity, artist, title, without_artist=True)
     intent["kind"], intent["artist"], intent["title"] = kind, artist, title
     logger.info("Interpreted request: kind=%s, artist=%r, title=%r", kind, artist, title)
     logger.info("Selecting matching release%s with LLM", " and recording" if kind == "track" else "")

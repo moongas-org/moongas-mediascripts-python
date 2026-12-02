@@ -1173,10 +1173,17 @@ Artist-only requests resolve the artist via MusicBrainz and choose the recording
 with the highest ListenBrainz total listen count; missing popularity data is an
 error, not a guessed selection. Searches use quoted artist/title phrases,
 for example `artist:"Paul McCartney" AND release:"McCartney II"`, with at most
-ten candidates. There are no fuzzy searches, date clauses, or fallbacks removing
-the artist filter. In request-file mode an empty result leaves the request pending
-without broadening. Directory-mode albums use the bounded key-word fallback
-described above. The LLM must still reject unrelated artists, recordings and editions.
+ten candidates. If a track search has no results, it retries without the artist
+filter, using a release-year clause when the request contains a single
+unambiguous year outside the title. If that search is empty, it retries by title
+alone. Requests without an unambiguous year go directly to the title-only
+fallback. Album requests do not remove the artist filter; directory-mode albums
+use the bounded key-word fallback described above. There are no fuzzy searches.
+The LLM must reject unrelated artists, recordings and editions, but may recognize
+a recording by a different artist when the supplied catalogue details connect it
+to the requested compilation or release artist. Incomplete catalogue data can
+still leave a request pending; later releases do not establish the requested
+year or compilation on their own.
 The LLM selects from numbered recording/release pairs rather than copying
 MusicBrainz IDs; the command resolves those numbers back to the original
 catalogue IDs. Invalid selections are retried up to three times, then the
