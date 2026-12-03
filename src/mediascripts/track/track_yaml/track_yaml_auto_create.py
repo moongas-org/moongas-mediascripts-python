@@ -30,7 +30,7 @@ from yaml import YAMLError
 
 from mediascripts.acoustid.musicbrainz import USER_AGENT, is_recording_id
 from mediascripts.common.cli.parse_boolean import parse_boolean
-from mediascripts.common.files import album_directory, directory_name_key, path_component
+from mediascripts.common.files import album_directory, directory_name_key, existing_directory, path_component
 from mediascripts.common.musicbrainz import (
     MAX_ATTEMPTS,
     MAX_RETRY_DELAY,
@@ -452,7 +452,7 @@ def resolve_request(
         "Validated selection: releaseId=%s, recordingId=%s, genre=%r",
         release_id, recording_id or "(entire album)", genre,
     )
-    release = catalogue.get(f"release/{release_id}", inc="recordings+artist-credits")
+    release = catalogue.get(f"release/{release_id}", inc="recordings+artist-credits+release-groups")
     if release.get("id") != release_id:
         raise ValueError("MusicBrainz returned a different release ID")
     logger.info("Retrieved selected release: title=%r, date=%r", release.get("title"), release.get("date"))
@@ -486,22 +486,127 @@ def dump_yaml(document: Mapping[str, object]) -> str:
     return stream.getvalue()
 
 
+def year_from_date(value: object) -> int | None:
+    if isinstance(value, (str, int)) and not isinstance(value, bool):
+        date = str(value).strip()
+        if re.fullmatch(r"[1-9]\d{3}(?:-\d{2}(?:-\d{2})?)?", date):
+            return int(date[:4])
+    return None
+
+
+def existing_album_without_year(
+    destination: Path, roots: list[Path] | None, artist: str, album: str,
+) -> Path | None:
+    expected = {directory_name_key(album), directory_name_key(path_component(album))}
+    matches: list[Path] = []
+    for root in roots if roots is not None else [destination]:
+        artist_dir = existing_directory(root, artist)
+        if artist_dir is None:
+            continue
+        for candidate in sorted(artist_dir.iterdir()):
+            if not candidate.is_dir():
+                continue
+            dated = re.fullmatch(r"(.*?)\s*\[(\d{4})\]", candidate.name)
+            title = dated.group(1) if dated else candidate.name
+            if directory_name_key(title) in expected:
+                matches.append(candidate)
+    if len(matches) > 1:
+        raise ValueError(f"Ambiguous existing album directories for {album!r}: {', '.join(map(str, matches))}")
+    return matches[0] if matches else None
+
+
+def local_album_year(album: Path) -> int | None:
+    album_data = local_metadata(album, "album", "albumData")
+    released = album_data.get("dateReleased", album_data.get("date_released"))
+    if released is not None and not is_mapping(released):
+        raise ValueError(f"Album dateReleased must be a mapping in {album}")
+    if is_mapping(released) and released.get("y") not in (None, "", 0):
+        year = year_from_date(released.get("y"))
+        if year is None:
+            logger.warning("[%s] Ignoring invalid album YAML year %r", album, released.get("y"))
+        else:
+            logger.info("[%s] Using year %d from album YAML", album, year)
+            return year
+
+    years: set[int] = set()
+    for path in directory_yaml_files(album):
+        if path.stem.casefold() in RESERVED_YAML_STEMS:
+            continue
+        value = read_track_values(path).get("year")
+        if value:
+            year = year_from_date(value)
+            if year is None:
+                logger.warning("[%s] Ignoring invalid track YAML year %r", path, value)
+            else:
+                years.add(year)
+    if len(years) > 1:
+        raise ValueError(f"Conflicting track year values in {album}: {sorted(years)}")
+    if years:
+        year = years.pop()
+        logger.info("[%s] Using year %d from track YAML", album, year)
+        return year
+    dated = re.fullmatch(r".+?\s*\[([1-9]\d{3})\]", album.name)
+    if dated:
+        year = int(dated.group(1))
+        logger.info("[%s] Using year %d from album directory", album, year)
+        return year
+
+    for path in sorted(album.iterdir()):
+        if path.is_file() and path.suffix.lower() in MEDIA_EXTENSIONS:
+            for value in text_values(load_media(path), "year"):
+                year = year_from_date(value)
+                if year is None:
+                    logger.warning("[%s] Ignoring invalid media year %r", path, value)
+                else:
+                    years.add(year)
+    if len(years) > 1:
+        raise ValueError(f"Conflicting media year values in {album}: {sorted(years)}")
+    if years:
+        year = years.pop()
+        logger.info("[%s] Using year %d from media tags", album, year)
+        return year
+    logger.info("[%s] No local album year found", album)
+    return None
+
+
 def prepare_tracks(
     release: Mapping[str, object], recording_id: str | None, destination: Path,
     roots: list[Path] | None = None, *, album_dir: Path | None = None, album_year: int | None = None,
     album_title: str | None = None, album_artist: str | None = None,
 ) -> list[tuple[Path, dict[str, object]]]:
     album = album_title if album_title is not None else text_field(release, "title")
-    if album_year is None:
-        date = text_field(release, "date")
-        if not re.fullmatch(r"[1-9]\d{3}(?:-\d{2}(?:-\d{2})?)?", date):
-            raise ValueError("Release date must start with a four-digit year")
-        year = int(date[:4])
-    else:
-        year = album_year
     albumartist = album_artist if album_artist is not None else artist_credit(release.get("artist-credit"))
+    year = album_year if album_year is not None else year_from_date(release.get("date"))
+    if year is None:
+        if album_dir is None:
+            album_dir = existing_album_without_year(destination, roots, albumartist, album)
+        if album_dir is not None:
+            year = local_album_year(album_dir)
+        if year is None:
+            group = release.get("release-group")
+            year = year_from_date(group.get("first-release-date")) if is_mapping(group) else None
+            if year is not None:
+                logger.info("Using release-group first-release year %d", year)
+        if year is None:
+            raise ValueError(f"No album release year available for {albumartist} - {album}")
     if album_dir is None:
         album_dir = album_directory(destination, albumartist, album, year, roots)
+        if album_year is None:
+            if album_dir.is_dir():
+                local_year = local_album_year(album_dir)
+                if local_year is not None:
+                    year = local_year
+            else:
+                group = release.get("release-group")
+                first_year = year_from_date(group.get("first-release-date")) if is_mapping(group) else None
+                if first_year is not None and first_year < year:
+                    logger.info("Using earlier release-group year %d instead of release year %d", first_year, year)
+                    year = first_year
+                    album_dir = album_directory(destination, albumartist, album, year, roots)
+                    if album_dir.is_dir():
+                        local_year = local_album_year(album_dir)
+                        if local_year is not None:
+                            year = local_year
     media = mapping_list(release.get("media"), "release media")
     logger.info(
         "Building track YAML: albumartist=%r, album=%r, year=%d, discs=%d, directory=%s",

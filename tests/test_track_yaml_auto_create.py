@@ -1108,6 +1108,132 @@ def test_directory_matching_keeps_different_years_and_editions_separate(
     assert not tracks[0][0].parent.exists()
 
 
+@pytest.mark.parametrize("source", ["directory", "album_yaml", "track_yaml", "media"])
+def test_undated_release_uses_existing_album_year(
+    tmp_path: Path, release: dict[str, object], monkeypatch: pytest.MonkeyPatch, source: str,
+) -> None:
+    del release["date"]
+    release["release-group"] = {"first-release-date": "1980-10-30"}
+    album = tmp_path / "Artist" / ("Album [1995]" if source == "directory" else "Album")
+    album.mkdir(parents=True)
+    if source == "album_yaml":
+        (album / "album.yml").write_text("albumData:\n  dateReleased: {y: 1995}\n")
+    elif source == "track_yaml":
+        (album / "02 - Second.yml").write_text("trackData:\n  year: 1995\n")
+    elif source == "media":
+        path = album / "02 - Second.mp3"
+        path.touch()
+        monkeypatch.setattr(populate, "load_media", MagicMock())
+        monkeypatch.setattr(populate, "text_values", MagicMock(return_value=["1995-03-04"]))
+    tracks = populate.build_tracks(release, RECORDING_ID, "Classic Rock", tmp_path)
+    assert tracks[0][0].parent == album
+    assert _track_data(tracks[0][1])["year"] == 1995
+
+
+@pytest.mark.parametrize("release_date", [None, "2001-01-02"])
+def test_new_album_uses_release_group_first_year(
+    tmp_path: Path, release: dict[str, object], release_date: str | None,
+) -> None:
+    release["date"] = release_date
+    release["release-group"] = {"first-release-date": "1990-10-30"}
+    tracks = populate.build_tracks(release, RECORDING_ID, "Classic Rock", tmp_path)
+    assert tracks[0][0].parent == tmp_path / "Artist" / "Album [1990]"
+    assert _track_data(tracks[0][1])["year"] == 1990
+
+
+def test_dated_release_reuses_matching_edition_before_first_release_year(
+    tmp_path: Path, release: dict[str, object],
+) -> None:
+    release["release-group"] = {"first-release-date": "1990"}
+    album = tmp_path / "Artist" / "Album [1995]"
+    album.mkdir(parents=True)
+    tracks = populate.build_tracks(release, RECORDING_ID, "Classic Rock", tmp_path)
+    assert tracks[0][0].parent == album
+    assert _track_data(tracks[0][1])["year"] == 1995
+
+
+def test_dated_release_uses_year_from_existing_undated_album(
+    tmp_path: Path, release: dict[str, object],
+) -> None:
+    album = tmp_path / "Artist" / "Album"
+    album.mkdir(parents=True)
+    (album / "album.yml").write_text("albumData:\n  dateReleased: {y: 1990}\n")
+    tracks = populate.build_tracks(release, RECORDING_ID, "Classic Rock", tmp_path)
+    assert tracks[0][0].parent == album
+    assert _track_data(tracks[0][1])["year"] == 1990
+
+
+def test_undated_release_rejects_ambiguous_albums(
+    tmp_path: Path, release: dict[str, object],
+) -> None:
+    del release["date"]
+    release["release-group"] = {"first-release-date": "1990"}
+    for year in (1990, 1995):
+        (tmp_path / "Artist" / f"Album [{year}]").mkdir(parents=True)
+    with pytest.raises(ValueError, match="Ambiguous existing album directories"):
+        populate.build_tracks(release, RECORDING_ID, "Classic Rock", tmp_path)
+
+
+def test_undated_release_rejects_conflicting_track_years(
+    tmp_path: Path, release: dict[str, object],
+) -> None:
+    del release["date"]
+    album = tmp_path / "Artist" / "Album"
+    album.mkdir(parents=True)
+    for number, year in enumerate((1990, 1995), 1):
+        (album / f"{number}.yml").write_text(f"trackData:\n  year: {year}\n")
+    with pytest.raises(ValueError, match="Conflicting track year"):
+        populate.build_tracks(release, RECORDING_ID, "Classic Rock", tmp_path)
+
+
+def test_undated_release_rejects_conflicting_media_years(
+    tmp_path: Path, release: dict[str, object], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    del release["date"]
+    album = tmp_path / "Artist" / "Album"
+    album.mkdir(parents=True)
+    for number in (1, 2):
+        (album / f"{number}.mp3").touch()
+    monkeypatch.setattr(populate, "load_media", MagicMock())
+    monkeypatch.setattr(populate, "text_values", MagicMock(side_effect=[["1990"], ["1995"]]))
+    with pytest.raises(ValueError, match="Conflicting media year"):
+        populate.build_tracks(release, RECORDING_ID, "Classic Rock", tmp_path)
+
+
+def test_undated_release_without_year_is_left_pending(
+    tmp_path: Path, release: dict[str, object], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = tmp_path / "todo.txt"
+    source.write_text("Artist - First\n")
+    del release["date"]
+    _, network = install_lookup(monkeypatch, release, kind="track")
+    assert not populate.main_loop(source, tmp_path / "Music")
+    assert source.read_text() == "Artist - First\n"
+    assert not (tmp_path / "Music").exists()
+    request = network.call_args_list[1].args[0]
+    assert isinstance(request, Request)
+    query = parse_qs(urlsplit(request.full_url).query)
+    assert query["inc"] == ["recordings+artist-credits+release-groups"]
+
+
+def test_undated_release_first_year_populates_request(
+    tmp_path: Path, release: dict[str, object], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = tmp_path / "todo.txt"
+    source.write_text("Artist - First\n")
+    del release["date"]
+    release["release-group"] = {"first-release-date": "1990-10-30"}
+    _, network = install_lookup(monkeypatch, release, kind="track")
+    assert populate.main_loop(source, tmp_path / "Music")
+    path = tmp_path / "Music" / "Artist" / "Album [1990]" / "01 - First.yml"
+    assert _track_data(path.read_text())["year"] == 1990
+    assert source.read_text() == ""
+    request = network.call_args_list[1].args[0]
+    assert isinstance(request, Request)
+    query = parse_qs(urlsplit(request.full_url).query)
+    assert query["inc"] == ["recordings+artist-credits+release-groups"]
+
+
 def test_existing_directory_variant_respects_skip_and_force(
     tmp_path: Path,
     release: dict[str, object],

@@ -1191,7 +1191,16 @@ request remains in the input file with a warning. A requested track must occur
 on the selected release. Album requests
 expand into every track on the selected release, not just its title track.
 Track titles, artist credits, album titles, years and disc/track positions come
-from MusicBrainz. Genre uses the LLM's value when it exactly matches a mediascan
+from MusicBrainz. Only a year is required, not a full release date. For a
+matching existing album, the command uses its album YAML, track YAML, directory
+year, or media tags, in that order. When the selected release has no usable
+date, the existing album must be uniquely identifiable by name; otherwise the
+command uses the release group's first-release year.
+For a new album directory, the release group's earlier first-release year is
+preferred to the selected release's year; a matching existing dated edition
+retains its own year. Ambiguous album directories or conflicting local track
+or media years are reported rather than guessed. If no year is available, the
+request remains pending. Genre uses the LLM's value when it exactly matches a mediascan
 `Genre` enum value; otherwise it falls back to the most common valid genre on
 neighboring tracks under the release's album artist, using the same rules as
 `auto-tag-media-file`. The model is asked to omit an unknown genre. If neither
