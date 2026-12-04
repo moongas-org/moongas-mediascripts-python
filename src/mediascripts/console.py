@@ -26,7 +26,7 @@ acoustid = ConsoleScript("mediascripts.acoustid.acoustid")
 musicbrainz_recordings_from_acoustid_results = ConsoleScript(
     "mediascripts.musicbrainz.musicbrainz_recordings_from_acoustid_results"
 )
-musicbrainz = musicbrainz_recordings_from_acoustid_results
+musicbrainz = ConsoleScript("mediascripts.musicbrainz.musicbrainz")
 spotify = ConsoleScript("mediascripts.spotify.spotify")
 artist_countries_to_mapgraph_json = ConsoleScript(
     "mediascripts.artist.artist_mapgraph.artist_countries_to_mapgraph_json"

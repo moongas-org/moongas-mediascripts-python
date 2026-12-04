@@ -473,6 +473,22 @@ the populated-entry skip, so combine it with `--force` when needed.
 
 ### MusicBrainz recording details
 
+Run `musicbrainz` to populate `trackIdData.musicBrainzData.recordings` for the
+active collection. It looks up available AcoustID recording IDs first and falls
+back to a MusicBrainz recording search by title and artist when no ID lookup
+succeeds. The search keeps exact title and credited-artist matches, includes
+ISRCs, and stores each recording ID at most once. Empty or missing AcoustID
+recording lists cannot supply IDs and therefore use the metadata search.
+Existing non-empty recording lists are skipped unless `--force` is supplied;
+forced results update matching IDs and retain other existing entries.
+
+Use `--file` or `--dir` to select inputs, `--count` to limit eligible tracks,
+`--reverse` to reverse traversal, and `--dry-run` to retain proposals without
+changing track files. `--offline --dry-run` prints the first-tier URLs without
+requests. `--sleep`, `--max-attempts`, `--retry-delay`, and `--max-retry-delay`
+control request pacing and retry backoff. Changed tracks are written atomically
+with `.bak` backups; `--overwrite` also rewrites unchanged successful results.
+
 Run `musicbrainz-recordings-from-acoustid-results` after `acoustid` to look
 up recording IDs and save MusicBrainz details in
 `trackIdData.musicBrainzData.recordings`. AcoustID result recordings contain
