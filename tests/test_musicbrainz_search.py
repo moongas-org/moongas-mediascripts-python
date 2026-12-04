@@ -49,6 +49,52 @@ def test_search_filters_matches_and_normalizes_isrc_objects() -> None:
     )
 
 
+def test_search_fetches_isrcs_missing_from_search_results(tmp_path: Path) -> None:
+    path = tmp_path / "song.yml"
+    path.write_text("trackData: {title: Song, artist: Artist}\n")
+    catalogue = MagicMock(spec=MusicBrainz)
+    catalogue.get.side_effect = [
+        {
+            "recordings": [
+                {
+                    "id": RECORDING_ID,
+                    "title": "Song",
+                    "artist-credit": [{"name": "Artist"}],
+                }
+            ]
+        },
+        {"id": RECORDING_ID, "title": "Song", "isrcs": ["USABC9500001"]},
+    ]
+
+    assert run(specific_file=path, force=True, catalogue=catalogue)
+    saved = load_document(path)["trackIdData"]["musicBrainzData"]["recordings"]
+    assert saved[0]["isrcs"] == ["USABC9500001"]
+    assert catalogue.get.call_args_list[1].args == (f"recording/{RECORDING_ID}",)
+    assert catalogue.get.call_args_list[1].kwargs == {"inc": "isrcs"}
+
+
+def test_search_lookup_failure_does_not_change_track(tmp_path: Path) -> None:
+    path = tmp_path / "song.yml"
+    original = "trackData: {title: Song, artist: Artist}\n"
+    path.write_text(original)
+    catalogue = MagicMock(spec=MusicBrainz)
+    catalogue.get.side_effect = [
+        {
+            "recordings": [
+                {
+                    "id": RECORDING_ID,
+                    "title": "Song",
+                    "artist-credit": [{"name": "Artist"}],
+                }
+            ]
+        },
+        OSError("lookup failed"),
+    ]
+
+    assert not run(specific_file=path, force=True, catalogue=catalogue)
+    assert path.read_text() == original
+
+
 def test_search_paginates_and_deduplicates_recordings() -> None:
     catalogue = MagicMock(spec=MusicBrainz)
     first: dict[str, object] = {
@@ -59,13 +105,16 @@ def test_search_paginates_and_deduplicates_recordings() -> None:
     second: dict[str, object] = {**first, "id": SECOND_ID}
     catalogue.get.side_effect = [
         {"count": 101, "recordings": [first] * 100},
+        {"id": RECORDING_ID, "isrcs": []},
         {"count": 101, "recordings": [second]},
+        {"id": SECOND_ID, "isrcs": []},
     ]
     result = search_recordings(
         {"trackData": {"title": "Song", "artist": "Artist"}}, catalogue
     )
     assert [item["id"] for item in result] == [RECORDING_ID, SECOND_ID]
-    assert catalogue.get.call_args_list[1].kwargs["offset"] == "100"
+    assert catalogue.get.call_args_list[2].kwargs["offset"] == "100"
+    assert catalogue.get.call_count == 4
 
 
 def test_acoustid_ids_are_used_before_metadata_search(tmp_path: Path) -> None:
@@ -161,11 +210,18 @@ def test_force_metadata_search_preserves_existing_fields_not_in_search_result(
         f"trackData: {{title: Song, artist: Artist}}\ntrackIdData: {{musicBrainzData: {{recordings: [{{id: {RECORDING_ID}, title: Old, length: 123000, isrcs: [EXISTING]}}]}}}}\n"
     )
     catalogue = MagicMock(spec=MusicBrainz)
-    catalogue.get.return_value = {
-        "recordings": [
-            {"id": RECORDING_ID, "title": "Song", "artist-credit": [{"name": "Artist"}]}
-        ]
-    }
+    catalogue.get.side_effect = [
+        {
+            "recordings": [
+                {
+                    "id": RECORDING_ID,
+                    "title": "Song",
+                    "artist-credit": [{"name": "Artist"}],
+                }
+            ]
+        },
+        {"id": RECORDING_ID, "isrcs": []},
+    ]
     assert run(specific_file=path, force=True, catalogue=catalogue)
     document = load_document(path)
     saved = document["trackIdData"]["musicBrainzData"]["recordings"]
@@ -355,15 +411,22 @@ def test_default_collection_count_ignores_populated_tracks(
     second.write_text("trackData: {title: Song, artist: Artist}\n")
     monkeypatch.setenv("MOONGAS_COLLECTION_ROOTDIR", str(tmp_path))
     catalogue = MagicMock(spec=MusicBrainz)
-    catalogue.get.return_value = {
-        "recordings": [
-            {"id": RECORDING_ID, "title": "Song", "artist-credit": [{"name": "Artist"}]}
-        ]
-    }
+    catalogue.get.side_effect = [
+        {
+            "recordings": [
+                {
+                    "id": RECORDING_ID,
+                    "title": "Song",
+                    "artist-credit": [{"name": "Artist"}],
+                }
+            ]
+        },
+        {"id": RECORDING_ID, "isrcs": []},
+    ]
     assert run(count=1, catalogue=catalogue)
     assert first.with_name("01.yml.bak").exists()
     assert not second.with_name("02.yml.bak").exists()
-    catalogue.get.assert_called_once()
+    assert catalogue.get.call_count == 2
 
 
 @pytest.mark.parametrize("has_ids", [False, True])

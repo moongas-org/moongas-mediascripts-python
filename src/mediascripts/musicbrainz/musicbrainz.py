@@ -128,7 +128,11 @@ def search_recordings(
         assert isinstance(recording_id, str)
         if recording_id.lower() in seen:
             continue
-        isrcs = candidate.get("isrcs", [])
+        if "isrcs" in candidate:
+            isrcs = candidate["isrcs"]
+        else:
+            result = catalogue.get(f"recording/{recording_id}", inc="isrcs")
+            isrcs = validate_response(result, recording_id)["isrcs"]
         if not is_list(isrcs):
             raise ValueError("MusicBrainz search ISRCs must be a list")
         converted: list[str] = []
