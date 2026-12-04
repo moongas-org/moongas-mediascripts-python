@@ -2,23 +2,47 @@ import json
 import logging
 import shlex
 import sys
+from email.message import Message
 from io import BytesIO
 from pathlib import Path
+from typing import Protocol, cast
 from unittest.mock import MagicMock
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, quote_plus, urlsplit
+from urllib.request import Request
 
 import pytest
 
 from mediascripts.common.yaml import create_yaml
 from mediascripts.acoustid import acoustid
+from mediascripts.acoustid.recording_yaml import is_list, is_mapping
+
+
+class YamlLoader(Protocol):
+    def load(self, stream: str) -> object: ...
+
+
+def load_document(text: str) -> dict[str, object]:
+    document = cast(YamlLoader, create_yaml(typ="safe")).load(text)
+    assert is_mapping(document)
+    return document
+
+
+def media_entries(document: dict[str, object]) -> list[dict[str, object]]:
+    entries = document["mediaFileData"]
+    assert is_list(entries)
+    result: list[dict[str, object]] = []
+    for entry in entries:
+        assert is_mapping(entry)
+        result.append(entry)
+    return result
 
 KEY = "private+key/with spaces"
 CORE = "# preserve me\ntrackData:\n  title: Track\n  artist: Artist\n"
 FINGERPRINT = (
     "mediaFileData:\n  - path: /music/existing.flac\n    fpcalcData:\n      duration: 203.75\n      fingerprint: AQADtE-example\n"
 )
-RESULT = {
+RESULT: dict[str, object] = {
     "status": "ok",
     "results": [
         {
@@ -36,6 +60,10 @@ RESULT = {
 
 class HttpResponse(BytesIO):
     status = 200
+
+
+def respond(*_args: object, **_kwargs: object) -> HttpResponse:
+    return HttpResponse(json.dumps(RESULT).encode())
 
 
 @pytest.fixture(autouse=True)
@@ -76,7 +104,8 @@ def test_lookup_saves_full_response_or_leaves_dry_run_untouched(
     original = track.read_bytes()
     with caplog.at_level(logging.INFO, logger=acoustid.__name__):
         assert acoustid.run(KEY, specific_file=track, dry_run=dry_run)
-    params = parse_qs(urlsplit(http_mock.call_args.args[0].full_url).query)
+    request: Request = http_mock.call_args.args[0]
+    params = parse_qs(urlsplit(request.full_url).query)
     assert params == {
         "client": [KEY],
         "duration": ["203"],
@@ -100,19 +129,21 @@ def test_lookup_saves_full_response_or_leaves_dry_run_untouched(
         proposal = Path(command[2])
         assert proposal.parent.name.startswith("acoustid-proposal-")
         assert proposal.name == track.name
-        document = create_yaml(typ="safe").load(proposal.read_text())
-        assert document["mediaFileData"][0]["acoustidData"] == RESULT
+        document = load_document(proposal.read_text())
+        assert media_entries(document)[0]["acoustidData"] == RESULT
         assert KEY not in proposal.read_text()
     else:
         assert command[1:] == [str(backup.resolve()), str(track.resolve())]
-        document = create_yaml(typ="safe").load(track.read_text())
-        entry = document["mediaFileData"][0]
+        document = load_document(track.read_text())
+        entry = media_entries(document)[0]
         assert entry["acoustidData"] == RESULT
         assert "acoustidIds" not in entry
         assert "musicbrainzRecordingIds" not in entry
         assert entry["path"] == "/music/existing.flac"
-        assert entry["fpcalcData"]["duration"] == 203.75
-        assert entry["fpcalcData"]["fingerprint"] == "AQADtE-example"
+        fingerprint_data = entry["fpcalcData"]
+        assert is_mapping(fingerprint_data)
+        assert fingerprint_data["duration"] == 203.75
+        assert fingerprint_data["fingerprint"] == "AQADtE-example"
         assert track.read_text().startswith("# preserve me")
         assert backup.read_bytes() == original
         assert track.stat().st_mode & 0o777 == 0o640
@@ -160,13 +191,13 @@ def test_count_limits_eligible_tracks_and_default_collection(
     (data / "artist.yml").write_text(CORE + FINGERPRINT)
     (data / "album.yml").write_text(CORE + FINGERPRINT)
     monkeypatch.setenv("MOONGAS_COLLECTION_ROOTDIR", str(tmp_path))
-    http_mock.side_effect = lambda *args, **kwargs: HttpResponse(json.dumps(RESULT).encode())
+    http_mock.side_effect = respond
     assert acoustid.run(KEY, count=2)
     assert http_mock.call_count == 2
     assert len(list(data.glob("*.bak"))) == 2
     assert not (data / "artist.yml.bak").exists()
     assert not (data / "03.yml.bak").exists()
-    assert acoustid.time.sleep.call_count == 1
+    assert cast(MagicMock, acoustid.time.sleep).call_count == 1
 
 
 def test_zero_count_makes_no_requests(track: Path, http_mock: MagicMock) -> None:
@@ -180,15 +211,15 @@ def test_multiple_fingerprints_count_as_one_track_and_are_rate_limited(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     track.write_text(CORE + FINGERPRINT + "  - fpcalcData:\n      duration: 204\n      fingerprint: SECOND\n")
-    http_mock.side_effect = lambda *args, **kwargs: HttpResponse(json.dumps(RESULT).encode())
+    http_mock.side_effect = respond
     monkeypatch.setattr(acoustid.time, "monotonic", MagicMock(side_effect=[10, 10.1, 10.4]))
     assert acoustid.run(KEY, specific_file=track, count=1)
     assert http_mock.call_count == 2
-    acoustid.time.sleep.assert_called_once()
-    delay = acoustid.time.sleep.call_args.args[0]
+    cast(MagicMock, acoustid.time.sleep).assert_called_once()
+    delay = cast(MagicMock, acoustid.time.sleep).call_args.args[0]
     assert delay == pytest.approx(acoustid.MIN_SLEEP - 0.1)
     assert delay > 1 / 3 - 0.1
-    entries = create_yaml(typ="safe").load(track.read_text())["mediaFileData"]
+    entries = media_entries(load_document(track.read_text()))
     assert all(entry["acoustidData"] == RESULT for entry in entries)
 
 
@@ -233,7 +264,7 @@ def test_dry_run_preserves_existing_backup_and_retains_unique_proposals(
 ) -> None:
     backup = track.with_name(track.name + ".bak")
     backup.write_text("previous backup")
-    http_mock.side_effect = lambda *args, **kwargs: HttpResponse(json.dumps(RESULT).encode())
+    http_mock.side_effect = respond
     proposals: list[Path] = []
     for _ in range(2):
         assert acoustid.run(KEY, specific_file=track, dry_run=True)
@@ -279,7 +310,7 @@ def test_raw_response_logged_before_parsing(
             acoustid.LOOKUP_URL,
             status,
             "Too many requests",
-            None,
+            Message(),
             BytesIO(body.encode()),
         )
     else:
@@ -318,7 +349,7 @@ def test_no_matches_or_unlinked_match(
     original = track.read_bytes()
     http_mock.return_value = HttpResponse(json.dumps(result).encode())
     assert acoustid.run(KEY, specific_file=track)
-    assert create_yaml(typ="safe").load(track.read_text())["mediaFileData"][0]["acoustidData"] == result
+    assert media_entries(load_document(track.read_text()))[0]["acoustidData"] == result
     assert track.with_name(track.name + ".bak").read_bytes() == original
 
 
@@ -350,7 +381,7 @@ def test_invalid_response_never_saves(
 @pytest.mark.parametrize(
     "error",
     [
-        HTTPError(f"https://example.test/?client={KEY}", 429, KEY, None, None),
+        HTTPError(f"https://example.test/?client={KEY}", 429, KEY, Message(), None),
         URLError(f"failed https://example.test/?client={quote_plus(KEY)}"),
         TimeoutError(KEY),
     ],
@@ -389,19 +420,19 @@ def test_only_acoustid_data_is_modified(track: Path, http_mock: MagicMock) -> No
         + "    acoustidData: {status: ok, results: []}\n"
         + "  - path: /music/untouched.flac\n"
     )
-    original = create_yaml(typ="safe").load(track.read_text())
+    original = load_document(track.read_text())
     assert acoustid.run(KEY, specific_file=track, force=True)
-    updated = create_yaml(typ="safe").load(track.read_text())
-    assert updated["mediaFileData"][0].pop("acoustidData") == RESULT
-    original["mediaFileData"][0].pop("acoustidData")
+    updated = load_document(track.read_text())
+    assert media_entries(updated)[0].pop("acoustidData") == RESULT
+    media_entries(original)[0].pop("acoustidData")
     assert updated == original
 
 
 def test_full_response_retains_additional_fields(track: Path, http_mock: MagicMock) -> None:
-    response = {**RESULT, "extra": {"nested": [True, None, 42, "value"]}}
+    response: dict[str, object] = {**RESULT, "extra": {"nested": [True, None, 42, "value"]}}
     http_mock.return_value = HttpResponse(json.dumps(response).encode())
     assert acoustid.run(KEY, specific_file=track)
-    assert create_yaml(typ="safe").load(track.read_text())["mediaFileData"][0]["acoustidData"] == response
+    assert media_entries(load_document(track.read_text()))[0]["acoustidData"] == response
 
 
 def test_changed_source_is_not_overwritten(track: Path, http_mock: MagicMock) -> None:
@@ -474,14 +505,14 @@ def test_empty_acoustid_data_is_looked_up(track: Path, http_mock: MagicMock, exi
     track.write_text(track.read_text() + "    acoustidData: " + existing + "\n")
     assert acoustid.run(KEY, specific_file=track)
     http_mock.assert_called_once()
-    assert create_yaml(typ="safe").load(track.read_text())["mediaFileData"][0]["acoustidData"] == RESULT
+    assert media_entries(load_document(track.read_text()))[0]["acoustidData"] == RESULT
 
 
 def test_force_looks_up_existing_acoustid_data(track: Path, http_mock: MagicMock) -> None:
     track.write_text(track.read_text() + "    acoustidData: {status: ok, results: []}\n")
     assert acoustid.run(KEY, specific_file=track, force=True)
     http_mock.assert_called_once()
-    assert create_yaml(typ="safe").load(track.read_text())["mediaFileData"][0]["acoustidData"] == RESULT
+    assert media_entries(load_document(track.read_text()))[0]["acoustidData"] == RESULT
 
 
 def test_skipped_tracks_do_not_consume_count(track: Path, http_mock: MagicMock) -> None:
@@ -489,7 +520,7 @@ def test_skipped_tracks_do_not_consume_count(track: Path, http_mock: MagicMock) 
     done.write_text(track.read_text() + "    acoustidData: {status: ok, results: []}\n")
     assert acoustid.run(KEY, specific_dir=track.parent, count=1)
     http_mock.assert_called_once()
-    assert create_yaml(typ="safe").load(track.read_text())["mediaFileData"][0]["acoustidData"] == RESULT
+    assert media_entries(load_document(track.read_text()))[0]["acoustidData"] == RESULT
 
 
 @pytest.mark.parametrize("overwrite", [False, True])
@@ -507,7 +538,7 @@ def test_overwrite_rewrites_equal_response_and_removes_unnecessary_quotes(
 ) -> None:
     track.write_text(track.read_text() + "    acoustidData: " + json.dumps(RESULT) + "\n")
     original = track.read_text()
-    before = create_yaml(typ="safe").load(original)
+    before = load_document(original)
     assert '"USSM18500120"' in original
     assert acoustid.run(KEY, specific_file=track, force=True, overwrite=True, dry_run=dry_run)
     http_mock.assert_called_once()
@@ -522,7 +553,7 @@ def test_overwrite_rewrites_equal_response_and_removes_unnecessary_quotes(
     text = output.read_text()
     assert '"USSM18500120"' not in text
     assert "USSM18500120" in text
-    assert create_yaml(typ="safe").load(text) == before
+    assert load_document(text) == before
     assert capsys.readouterr().out.startswith("meld ")
 
 
@@ -555,11 +586,11 @@ def test_custom_sleep_is_used_between_requests(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     track.write_text(CORE + FINGERPRINT + "  - fpcalcData:\n      duration: 204\n      fingerprint: SECOND\n")
-    http_mock.side_effect = lambda *args, **kwargs: HttpResponse(json.dumps(RESULT).encode())
+    http_mock.side_effect = respond
     monkeypatch.setattr(acoustid.time, "monotonic", MagicMock(side_effect=[10, 10.1, 12.1]))
     with caplog.at_level(logging.INFO):
         assert acoustid.run(KEY, specific_file=track, sleep=2)
-    assert acoustid.time.sleep.call_args.args[0] == pytest.approx(1.9)
+    assert cast(MagicMock, acoustid.time.sleep).call_args.args[0] == pytest.approx(1.9)
     assert "Sleeping 1.900 second(s) before next AcoustID request" in caplog.text
 
 
@@ -570,12 +601,12 @@ def test_no_sleep_or_sleep_log_when_interval_already_elapsed(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     track.write_text(CORE + FINGERPRINT + "  - fpcalcData:\n      duration: 204\n      fingerprint: SECOND\n")
-    http_mock.side_effect = lambda *args, **kwargs: HttpResponse(json.dumps(RESULT).encode())
+    http_mock.side_effect = respond
     monkeypatch.setattr(acoustid.time, "monotonic", MagicMock(side_effect=[10, 15, 15]))
     with caplog.at_level(logging.INFO):
         assert acoustid.run(KEY, specific_file=track)
     assert http_mock.call_count == 2
-    acoustid.time.sleep.assert_not_called()
+    cast(MagicMock, acoustid.time.sleep).assert_not_called()
     assert "Sleeping" not in caplog.text
 
 
@@ -605,12 +636,12 @@ def test_request_asks_for_recording_ids_and_isrcs(track: Path, http_mock: MagicM
 
 @pytest.mark.parametrize("recording", [{"id": "recording-1"}, {"id": "recording-1", "isrcs": None}])
 def test_missing_or_null_isrcs_are_saved_unchanged(track: Path, http_mock: MagicMock, recording: dict[str, object]) -> None:
-    response = {"status": "ok", "results": [{"id": "match-1", "score": 0.9, "recordings": [recording]}]}
+    response: dict[str, object] = {"status": "ok", "results": [{"id": "match-1", "score": 0.9, "recordings": [recording]}]}
     http_mock.return_value = HttpResponse(json.dumps(response).encode())
     assert acoustid.run(KEY, specific_file=track)
-    saved = create_yaml(typ="safe").load(track.read_text())["mediaFileData"][0]["acoustidData"]
+    saved = media_entries(load_document(track.read_text()))[0]["acoustidData"]
     if recording.get("isrcs", []) is None:
-        response["results"][0]["recordings"][0]["isrcs"] = []
+        recording["isrcs"] = []
     assert saved == response
 
 
@@ -634,7 +665,7 @@ def test_offline_prints_redacted_urls_without_requests(
     with caplog.at_level(logging.INFO):
         assert acoustid.run(KEY, specific_file=track, dry_run=True, offline=True)
     http_mock.assert_not_called()
-    acoustid.time.sleep.assert_not_called()
+    cast(MagicMock, acoustid.time.sleep).assert_not_called()
     assert track.read_bytes() == original
     assert not list(track.parent.glob("acoustid-proposal-*"))
     urls = capsys.readouterr().out.splitlines()

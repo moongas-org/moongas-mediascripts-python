@@ -2,19 +2,114 @@ import base64
 import logging
 import shutil
 import subprocess
+from collections.abc import Callable, Sequence
 from io import BytesIO
 from pathlib import Path
+from typing import Literal, Protocol, TextIO, cast
 
 import mutagen
 import pytest
 from mutagen.asf import ASF
 from mutagen.flac import FLAC, Picture
-from mutagen.id3 import COMM, ID3, TCOM, TCON, TCOP, TDRC, TIT2, TPE1, TRCK
-from mutagen.mp4 import MP4
+from mutagen.id3 import APIC, COMM, ID3, TCOM, TCON, TCOP, TDRC, TIT2, TPE1, TRCK, TextFrame
+from mutagen.mp4 import MP4, MP4Cover
 from PIL import Image
 
 from mediascripts.common.yaml import create_yaml
 from mediascripts.mediafile import auto_tag_media_file as tagger
+
+
+class YamlHandler(Protocol):
+    def dump(self, data: object, stream: TextIO) -> None: ...
+
+
+class ID3Access(Protocol):
+    def __contains__(self, key: object) -> bool: ...
+    def add(self, frame: object) -> None: ...
+    def delall(self, key: str) -> None: ...
+    def getall(self, key: str) -> list[object]: ...
+    def pprint(self) -> str: ...
+    def save(self, filething: Path | None = None) -> None: ...
+    def __getitem__(self, key: str) -> object: ...
+
+
+class MediaTagMap(Protocol):
+    def __contains__(self, key: object) -> bool: ...
+    def __delitem__(self, key: str) -> None: ...
+    def __getitem__(self, key: str) -> object: ...
+    def __setitem__(self, key: str, value: object) -> None: ...
+    def get(self, key: str, default: object = None) -> object: ...
+    def save(self, filething: Path | None = None) -> None: ...
+
+
+class HasText(Protocol):
+    text: list[str]
+
+
+class HasData(Protocol):
+    data: bytes
+
+
+class HasMime(Protocol):
+    mime: str
+
+
+class HasComment(HasText, Protocol):
+    lang: str
+    desc: str
+
+
+class FLACPictures(Protocol):
+    pictures: list[Picture]
+
+
+class HasValue(Protocol):
+    value: bytes
+
+
+def id3_tags(path: Path | None = None) -> ID3Access:
+    return id3_access(ID3(path) if path is not None else ID3())
+
+
+def id3_access(tags: ID3) -> ID3Access:
+    return cast(ID3Access, tags)
+
+
+def media_tags(media: object) -> MediaTagMap:
+    return cast(MediaTagMap, media)
+
+
+def media_values(media: object, key: str) -> Sequence[object]:
+    value = media_tags(media)[key]
+    if not isinstance(value, Sequence) or isinstance(value, (str, bytes)):
+        raise AssertionError(f"Expected a sequence for {key}, got {value!r}")
+    return cast(Sequence[object], value)
+
+
+def yaml_handler() -> YamlHandler:
+    return cast(YamlHandler, create_yaml())
+
+
+def base64_input(value: object) -> bytes | str:
+    if isinstance(value, (bytes, str)):
+        return value
+    if isinstance(value, bytearray):
+        return bytes(value)
+    if isinstance(value, memoryview):
+        return value.tobytes()
+    raise AssertionError(f"Expected encoded image data, got {value!r}")
+
+
+def mp4_file(path: Path) -> MP4:
+    return cast(Callable[[Path], MP4], MP4)(path)
+
+
+def auto_tag_optional_field(path: Path, field: Literal["comment", "composer", "copyright"], value: str) -> bool:
+    if field == "comment":
+        return tagger.auto_tag_media_file(path, comment=value)
+    if field == "composer":
+        return tagger.auto_tag_media_file(path, composer=value)
+    return tagger.auto_tag_media_file(path, copyright=value)
 
 
 def image_bytes(format: str) -> bytes:
@@ -31,7 +126,7 @@ WEBP = image_bytes("WEBP")
 def track(tmp_path: Path) -> Path:
     path = tmp_path / "Artist_Name" / "Album_Name [2024]" / "05 - BIG 5.mp3"
     path.parent.mkdir(parents=True)
-    tags = ID3()
+    tags = id3_tags()
     tags.add(TIT2(encoding=3, text=["Old title"]))
     tags.add(TPE1(encoding=3, text=["Old artist"]))
     tags.add(TRCK(encoding=3, text=["5/12"]))
@@ -43,20 +138,22 @@ def track(tmp_path: Path) -> Path:
 def write_yaml(track: Path, data: object, suffix: str = ".yml", key: str = "trackData") -> Path:
     path = track.with_suffix(suffix)
     with path.open("w") as stream:
-        create_yaml().dump({key: data}, stream)
+        yaml_handler().dump({key: data}, stream)
     return path
 
 
 def test_context_and_preservation(track: Path, caplog: pytest.LogCaptureFixture) -> None:
     with caplog.at_level(logging.INFO):
         assert tagger.auto_tag_media_file(track)
-    tags = ID3(track)
+    tags = id3_tags(track)
     for key, value in {
         "TPE1": "Artist.Name", "TPE2": "Artist.Name", "TALB": "Album.Name",
         "TIT2": "BIG 5", "TDRC": "2024", "TRCK": "5/12",
     }.items():
         assert str(tags[key]) == value
-    assert tags.getall("COMM")[0].text == ["Keep this"]
+    comment = tags.getall("COMM")[0]
+    assert isinstance(comment, COMM)
+    assert cast(HasText, comment).text == ["Keep this"]
     assert "TCON" not in tags
     assert "Set title: ['Old title'] -> 'BIG 5'" in caplog.text
     original = track.read_bytes()
@@ -79,12 +176,12 @@ def test_post_update_output_includes_all_saved_tags(
     output = capsys.readouterr().out
     assert loads == [track.absolute(), track.absolute()]
     assert "Post-update tags" in output
-    assert ID3(track).pprint() in output
+    assert id3_tags(track).pprint() in output
     assert "TIT2=Updated title" in output
     assert "Keep this" in output
     assert "Old title" not in output
     assert tagger.main(["--file", str(track), "--title", "Updated title", "--verbose"]) == 0
-    assert ID3(track).pprint() in capsys.readouterr().out
+    assert id3_tags(track).pprint() in capsys.readouterr().out
 
 
 def test_dry_run_output_shows_proposed_tags(track: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -151,7 +248,7 @@ def test_yaml_and_cli_precedence(track: Path, suffix: str, key: str) -> None:
     }, suffix, key)
     original_yaml = yaml_path.read_bytes()
     tagger.auto_tag_media_file(track)
-    tags = ID3(track)
+    tags = id3_tags(track)
     assert str(tags["TALB"]) == "YAML album"
     assert str(tags["TPE1"]) == "YAML_artist"
     assert str(tags["TPE2"]) == "YAML album artist"
@@ -160,7 +257,7 @@ def test_yaml_and_cli_precedence(track: Path, suffix: str, key: str) -> None:
         track, artist="CLI_artist", albumartist="CLI album artist", album="CLI album",
         title="CLI_title", genre="Jazz", year="2001",
     )
-    tags = ID3(track)
+    tags = id3_tags(track)
     assert str(tags["TPE1"]) == "CLI_artist"
     assert str(tags["TPE2"]) == "CLI album artist"
     assert str(tags["TALB"]) == "CLI album"
@@ -180,14 +277,14 @@ def test_partial_yaml_falls_back(track: Path) -> None:
 
 
 def test_missing_contextual_year_does_not_clear_existing_date(track: Path) -> None:
-    tags = ID3(track)
+    tags = id3_tags(track)
     tags.add(TDRC(encoding=3, text=["1997-04-03"]))
     tags.save(track)
     destination = track.parent.with_name("Album without year")
     track.parent.rename(destination)
     track = destination / track.name
     tagger.auto_tag_media_file(track)
-    assert str(ID3(track)["TDRC"]) == "1997-04-03"
+    assert str(id3_tags(track)["TDRC"]) == "1997-04-03"
 
 
 def test_save_failure_is_logged_without_claiming_changes(
@@ -227,14 +324,14 @@ def test_filename_track_numbers(
 ) -> None:
     renamed = track.with_name(filename)
     track.rename(renamed)
-    tags = ID3(renamed)
+    tags = id3_tags(renamed)
     tags.delall("TRCK")
     if existing is not None:
         tags.add(TRCK(encoding=3, text=[existing]))
     tags.save(renamed)
     with caplog.at_level(logging.INFO):
         tagger.auto_tag_media_file(renamed)
-    actual = ID3(renamed).getall("TRCK")
+    actual = id3_tags(renamed).getall("TRCK")
     if expected is None:
         assert [str(frame) for frame in actual] == ([existing] if existing else [])
         assert "Set tracknumber" not in caplog.text
@@ -248,7 +345,7 @@ def test_filename_track_numbers(
 
 
 def test_track_number_dry_run(track: Path, caplog: pytest.LogCaptureFixture) -> None:
-    tags = ID3(track)
+    tags = id3_tags(track)
     tags.add(TRCK(encoding=3, text=["4/12"]))
     tags.save(track)
     original = track.read_bytes()
@@ -264,7 +361,7 @@ def test_explicit_track_overrides_filename(track: Path, filename: str, number: s
     renamed = track.with_name(filename)
     track.rename(renamed)
     assert tagger.main(["--file", str(renamed), "--track", number]) == 0
-    assert str(ID3(renamed)["TRCK"]) == str(int(number))
+    assert str(id3_tags(renamed)["TRCK"]) == str(int(number))
     original = renamed.read_bytes()
     assert tagger.main(["--file", str(renamed), "--track", number]) == 0
     assert renamed.read_bytes() == original
@@ -290,17 +387,17 @@ def test_explicit_track_dry_run(track: Path, caplog: pytest.LogCaptureFixture) -
 
 @pytest.mark.parametrize("field,frame_type", [("comment", COMM), ("composer", TCOM), ("copyright", TCOP)])
 def test_optional_id3_fields(
-    track: Path, field: str, frame_type: type,
+    track: Path, field: Literal["comment", "composer", "copyright"], frame_type: type[TextFrame],
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    tags = ID3(track)
+    tags = id3_tags(track)
     if field == "comment":
         tags.add(COMM(encoding=3, lang="fra", desc="other", text=["Autre"]))
     else:
         tags.add(frame_type(encoding=3, text=["Original"]))
     tags.save(track)
     tagger.auto_tag_media_file(track)
-    original_frames = ID3(track).getall(frame_type.__name__)
+    original_frames = id3_tags(track).getall(frame_type.__name__)
     assert original_frames
     before = track.read_bytes()
     with caplog.at_level(logging.INFO):
@@ -308,22 +405,25 @@ def test_optional_id3_fields(
     assert f"Would set {field}" in caplog.text
     assert track.read_bytes() == before
     assert tagger.main(["--file", str(track), f"--{field}", "New value"]) == 0
-    frames = ID3(track).getall(frame_type.__name__)
+    frames = id3_tags(track).getall(frame_type.__name__)
     assert len(frames) == 1
-    assert frames[0].text == ["New value"]
+    assert isinstance(frames[0], frame_type)
+    assert cast(HasText, frames[0]).text == ["New value"]
     if field == "comment":
-        assert frames[0].lang == "eng"
-        assert frames[0].desc == ""
+        assert isinstance(frames[0], COMM)
+        comment = cast(HasComment, frames[0])
+        assert comment.lang == "eng"
+        assert comment.desc == ""
     saved = track.read_bytes()
-    assert not tagger.auto_tag_media_file(track, **{field: "New value"})
+    assert not auto_tag_optional_field(track, field, "New value")
     assert track.read_bytes() == saved
     assert tagger.main(["--file", str(track), f"--{field}", "", "-n"]) == 0
     assert track.read_bytes() == saved
     assert tagger.main(["--file", str(track), f"--{field}", ""]) == 0
-    assert not ID3(track).getall(frame_type.__name__)
-    assert not tagger.auto_tag_media_file(track, **{field: ""})
+    assert not id3_tags(track).getall(frame_type.__name__)
+    assert not auto_tag_optional_field(track, field, "")
     for other in {"COMM", "TCOM", "TCOP"} - {frame_type.__name__}:
-        assert ID3(track).getall(other) == tags.getall(other)
+        assert id3_tags(track).getall(other) == tags.getall(other)
 
 
 def test_dry_run_changes_nothing(track: Path, caplog: pytest.LogCaptureFixture) -> None:
@@ -343,7 +443,9 @@ def test_cover_preference_and_preservation(track: Path) -> None:
     largest = JPEG + b"larger"
     (track.parent / "COVER.JPG").write_bytes(largest)
     tagger.auto_tag_media_file(track)
-    assert ID3(track).getall("APIC")[0].data == largest
+    cover = id3_tags(track).getall("APIC")[0]
+    assert isinstance(cover, APIC)
+    assert cast(HasData, cover).data == largest
     original = track.read_bytes()
     assert not tagger.auto_tag_media_file(track, cover=track.parent / "does-not-exist.jpg")
     assert track.read_bytes() == original
@@ -356,9 +458,10 @@ def test_webp_and_explicit_cover(track: Path, name: str, data: bytes, mime: str)
     image = track.parent / name
     image.write_bytes(data)
     tagger.auto_tag_media_file(track, cover=image if name.startswith("custom") else None)
-    cover = ID3(track).getall("APIC")[0]
-    assert cover.data == data
-    assert cover.mime == mime
+    cover = id3_tags(track).getall("APIC")[0]
+    assert isinstance(cover, APIC)
+    assert cast(HasData, cover).data == data
+    assert cast(HasMime, cover).mime == mime
 
 
 @pytest.mark.parametrize("data", [
@@ -398,7 +501,7 @@ def test_invalid_cover_prevents_all_changes(track: Path) -> None:
 def test_missing_id3_header(track: Path) -> None:
     track.write_bytes(b"\xff\xfb" + b"\x00" * 100)
     tagger.auto_tag_media_file(track)
-    assert str(ID3(track)["TIT2"]) == "BIG 5"
+    assert str(id3_tags(track)["TIT2"]) == "BIG 5"
 
 
 @pytest.mark.parametrize("args", [
@@ -416,7 +519,7 @@ def test_invalid_genre_is_cleared_with_warning(
     track: Path, source: str, dry_run: bool,
     caplog: pytest.LogCaptureFixture, capsys: pytest.CaptureFixture[str],
 ) -> None:
-    tags = ID3(track)
+    tags = id3_tags(track)
     tags.add(TCON(encoding=3, text=["Jazz", "made up"] if source == "tags" else ["Jazz"]))
     tags.save(track)
     args = ["--file", str(track)]
@@ -432,7 +535,7 @@ def test_invalid_genre_is_cleared_with_warning(
     if dry_run:
         assert track.read_bytes() == original
     else:
-        assert not ID3(track).getall("TCON")
+        assert not id3_tags(track).getall("TCON")
 
 
 @pytest.mark.parametrize("genre", ["made up", " Jazz", "Jazz ", ""])
@@ -478,17 +581,17 @@ def test_cli_genre_uses_canonical_enum_case(
 
 
 def test_valid_genre_override_wins_over_invalid_yaml_and_tags(track: Path) -> None:
-    tags = ID3(track)
+    tags = id3_tags(track)
     tags.add(TCON(encoding=3, text=["made up"]))
     tags.save(track)
     write_yaml(track, {"genre": "also invalid"})
     assert tagger.main(["--file", str(track), "--genre", "Jazz"]) == 0
-    assert str(ID3(track)["TCON"]) == "Jazz"
+    assert str(id3_tags(track)["TCON"]) == "Jazz"
 
 
 @pytest.mark.parametrize("genres", [[], ["Jazz"], ["Jazz", "Hip-Hop"]])
 def test_valid_or_absent_existing_genre_preserved(track: Path, genres: list[str]) -> None:
-    tags = ID3(track)
+    tags = id3_tags(track)
     if genres:
         tags.add(TCON(encoding=3, text=genres))
     tags.save(track)
@@ -498,7 +601,7 @@ def test_valid_or_absent_existing_genre_preserved(track: Path, genres: list[str]
 
 def genre_neighbor(path: Path, genre: str, *, yaml_genre: str | None = None) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tags = ID3()
+    tags = id3_tags()
     tags.add(TCON(encoding=3, text=[genre]))
     tags.save(path)
     if yaml_genre is not None:
@@ -526,12 +629,12 @@ def test_artist_genre_inference_counts_tracks_once(
         if dry_run or p != track:
             assert p.read_bytes() == contents
     if not dry_run:
-        assert str(ID3(track)["TCON"]) == "Jazz"
+        assert str(id3_tags(track)["TCON"]) == "Jazz"
 
 
 @pytest.mark.parametrize("source", ["cli", "yaml", "tags"])
 def test_genre_inference_preserves_higher_priority_genre(
-    track: Path, source: str, monkeypatch: pytest.MonkeyPatch,
+    track: Path, source: Literal["cli", "yaml", "tags"], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def fail_scan(path: Path) -> str:
         pytest.fail("A valid target genre must prevent neighbor scanning")
@@ -540,24 +643,27 @@ def test_genre_inference_preserves_higher_priority_genre(
     if source == "yaml":
         write_yaml(track, {"genre": "Jazz"})
     elif source == "tags":
-        tags = ID3(track)
+        tags = id3_tags(track)
         tags.add(TCON(encoding=3, text=["Jazz"]))
         tags.save(track)
-    tagger.auto_tag_media_file(track, **({"genre": "Jazz"} if source == "cli" else {}))
-    assert str(ID3(track)["TCON"]) == "Jazz"
+    if source == "cli":
+        tagger.auto_tag_media_file(track, genre="Jazz")
+    else:
+        tagger.auto_tag_media_file(track)
+    assert str(id3_tags(track)["TCON"]) == "Jazz"
 
 
 def test_genre_inference_invalid_target_and_unreadable_clues(
     track: Path, caplog: pytest.LogCaptureFixture,
 ) -> None:
-    tags = ID3(track)
+    tags = id3_tags(track)
     tags.add(TCON(encoding=3, text=["made up"]))
     tags.save(track)
     neighbor = track.with_name("01.mp3")
     genre_neighbor(neighbor, "Jazz")
     neighbor.with_suffix(".yml").write_text("trackData: [")
     tagger.auto_tag_media_file(track)
-    assert str(ID3(track)["TCON"]) == "Jazz"
+    assert str(id3_tags(track)["TCON"]) == "Jazz"
     assert "Could not read neighboring track YAML" in caplog.text
 
 
@@ -605,25 +711,33 @@ def test_native_format_roundtrip(native_track: Path, capsys: pytest.CaptureFixtu
     media = mutagen.File(native_track)
     assert media is not None
     if isinstance(media, MP4):
-        assert media["trkn"] == [(5, 0)]
-        assert media["\xa9nam"] == ["BIG 5"]
-        assert bytes(media["covr"][0]) == JPEG
+        assert media_tags(media)["trkn"] == [(5, 0)]
+        assert media_tags(media)["\xa9nam"] == ["BIG 5"]
+        cover = media_values(media, "covr")[0]
+        assert isinstance(cover, MP4Cover)
+        assert bytes(cover) == JPEG
     elif isinstance(media, FLAC):
-        assert media["tracknumber"] == ["5"]
-        assert media["title"] == ["BIG 5"]
-        assert media.pictures[0].data == JPEG
+        assert media_tags(media)["tracknumber"] == ["5"]
+        assert media_tags(media)["title"] == ["BIG 5"]
+        picture = cast(FLACPictures, media).pictures[0]
+        assert cast(HasData, picture).data == JPEG
     elif isinstance(media, ASF):
-        assert str(media["WM/TrackNumber"][0]) == "5"
-        assert str(media["Title"][0]) == "BIG 5"
-        assert media["WM/Picture"][0].value.endswith(JPEG)
+        assert str(media_values(media, "WM/TrackNumber")[0]) == "5"
+        assert str(media_values(media, "Title")[0]) == "BIG 5"
+        picture = cast(HasValue, media_values(media, "WM/Picture")[0])
+        assert picture.value.endswith(JPEG)
     elif isinstance(media.tags, ID3):
-        assert str(media.tags["TRCK"]) == "5"
-        assert str(media.tags["TIT2"]) == "BIG 5"
-        assert media.tags.getall("APIC")[0].data == JPEG
+        assert str(id3_access(media.tags)["TRCK"]) == "5"
+        assert str(id3_access(media.tags)["TIT2"]) == "BIG 5"
+        cover = id3_access(media.tags).getall("APIC")[0]
+        assert isinstance(cover, APIC)
+        assert cast(HasData, cover).data == JPEG
     else:
-        assert media["tracknumber"] == ["5"]
-        assert media["title"] == ["BIG 5"]
-        assert Picture(base64.b64decode(media["metadata_block_picture"][0])).data == JPEG
+        assert media_tags(media)["tracknumber"] == ["5"]
+        assert media_tags(media)["title"] == ["BIG 5"]
+        encoded_picture = base64_input(media_values(media, "metadata_block_picture")[0])
+        picture = Picture(base64.b64decode(encoded_picture))
+        assert cast(HasData, picture).data == JPEG
     saved = native_track.read_bytes()
     assert not tagger.auto_tag_media_file(native_track, genre="Jazz")
     assert native_track.read_bytes() == saved
@@ -631,24 +745,24 @@ def test_native_format_roundtrip(native_track: Path, capsys: pytest.CaptureFixtu
 
 @pytest.mark.parametrize("native_track", ["m4a"], indirect=True)
 def test_mp4_track_number_preserves_total(native_track: Path) -> None:
-    media = MP4(native_track)
-    media["trkn"] = [(4, 12)]
-    media.save()
+    media = mp4_file(native_track)
+    media_tags(media)["trkn"] = [(4, 12)]
+    media_tags(media).save()
     before = native_track.read_bytes()
     assert tagger.auto_tag_media_file(native_track, dry_run=True)
     assert native_track.read_bytes() == before
     tagger.auto_tag_media_file(native_track)
-    assert MP4(native_track)["trkn"] == [(5, 12)]
+    assert media_tags(mp4_file(native_track))["trkn"] == [(5, 12)]
     assert not tagger.auto_tag_media_file(native_track)
     assert tagger.main(["--file", str(native_track), "--track", "7"]) == 0
-    assert MP4(native_track)["trkn"] == [(7, 0)]
+    assert media_tags(mp4_file(native_track))["trkn"] == [(7, 0)]
 
 
 @pytest.mark.parametrize("native_track", ["mp3", "wav", "flac", "ogg", "opus", "m4a", "mp4", "wma"], indirect=True)
 def test_invalid_native_genre_is_removed(native_track: Path, caplog: pytest.LogCaptureFixture) -> None:
     media = tagger.load_media(native_track)
     tagger.text_values(media, "genre", "made up genre")
-    media.save(native_track)
+    media_tags(media).save(native_track)
     original = native_track.read_bytes()
     assert tagger.main(["--file", str(native_track), "-n"]) == 0
     assert native_track.read_bytes() == original
@@ -665,11 +779,11 @@ def test_explicit_positions_replace_totals_and_clear(native_track: Path) -> None
     assert tagger.text_values(media, "tracknumber") == ["1/10"]
     assert tagger.text_values(media, "discnumber") == ["1/2"]
     if isinstance(media, MP4):
-        assert media["trkn"] == [(1, 10)]
-        assert media["disk"] == [(1, 2)]
+        assert media_tags(media)["trkn"] == [(1, 10)]
+        assert media_tags(media)["disk"] == [(1, 2)]
     elif isinstance(media, ID3):
-        assert str(media["TRCK"]) == "1/10"
-        assert str(media["TPOS"]) == "1/2"
+        assert str(id3_access(media)["TRCK"]) == "1/10"
+        assert str(id3_access(media)["TPOS"]) == "1/2"
     original = native_track.read_bytes()
     assert tagger.main([*args, "--track", "1", "--disc", "", "-n"]) == 0
     assert native_track.read_bytes() == original
@@ -678,8 +792,8 @@ def test_explicit_positions_replace_totals_and_clear(native_track: Path) -> None
     assert tagger.text_values(media, "tracknumber") == ["1"]
     assert tagger.text_values(media, "discnumber") == []
     if isinstance(media, MP4):
-        assert media["trkn"] == [(1, 0)]
-        assert "disk" not in media
+        assert media_tags(media)["trkn"] == [(1, 0)]
+        assert "disk" not in media_tags(media)
     assert not tagger.auto_tag_media_file(native_track, tracknumber="1", discnumber="")
     assert tagger.main([*args, "--disc", "2"]) == 0
     assert tagger.text_values(tagger.load_media(native_track), "discnumber") == ["2"]
@@ -701,20 +815,22 @@ def test_invalid_disc_does_not_save(track: Path, number: str) -> None:
 def test_vorbis_separate_totals_are_removed(native_track: Path, track_value: str, disc_value: str) -> None:
     media = mutagen.File(native_track)
     assert media is not None
-    media["tracknumber"] = ["4"]
-    media["discnumber"] = ["2"]
+    media_tags(media)["tracknumber"] = ["4"]
+    media_tags(media)["discnumber"] = ["2"]
     for key in ("tracktotal", "totaltracks", "disctotal", "totaldiscs"):
-        media[key] = ["12"]
-    media.save()
+        media_tags(media)[key] = ["12"]
+    media_tags(media).save()
     assert tagger.main([
         "--file", str(native_track), "--track", track_value, "--disc", disc_value,
     ]) == 0
     media = mutagen.File(native_track)
     assert media is not None
     for key in ("tracktotal", "totaltracks", "disctotal", "totaldiscs"):
-        assert key not in media
-    assert media.tags.get("tracknumber", []) == ([track_value] if track_value else [])
-    assert media.tags.get("discnumber", []) == ([disc_value] if disc_value else [])
+        assert key not in media_tags(media)
+    assert media.tags is not None
+    tag_mapping = media_tags(media.tags)
+    assert tag_mapping.get("tracknumber", []) == ([track_value] if track_value else [])
+    assert tag_mapping.get("discnumber", []) == ([disc_value] if disc_value else [])
 
 
 @pytest.mark.parametrize("native_track", ["wav", "flac", "ogg", "opus", "m4a", "mp4", "wma"], indirect=True)
@@ -729,7 +845,9 @@ def test_optional_native_fields(native_track: Path) -> None:
     if isinstance(media.tags, ID3):
         keys = ("COMM", "TCOM", "TCOP")
         for key, value in zip(keys, ("Notes", "Composer", "Copyright")):
-            assert media.tags.getall(key)[0].text == [value]
+            frame = id3_access(media.tags).getall(key)[0]
+            assert isinstance(frame, TextFrame)
+            assert cast(HasText, frame).text == [value]
     else:
         keys = (
             ("\xa9cmt", "\xa9wrt", "cprt") if isinstance(media, MP4)
@@ -737,7 +855,7 @@ def test_optional_native_fields(native_track: Path) -> None:
             else ("comment", "composer", "copyright")
         )
         for key, value in zip(keys, ("Notes", "Composer", "Copyright")):
-            assert str(media[key][0]) == value
+            assert str(media_values(media, key)[0]) == value
     before = native_track.read_bytes()
     assert not tagger.auto_tag_media_file(native_track, comment="Notes", composer="Composer", copyright="Copyright")
     assert native_track.read_bytes() == before
@@ -748,9 +866,10 @@ def test_optional_native_fields(native_track: Path) -> None:
     assert cleared is not None
     for key in keys:
         if isinstance(cleared.tags, ID3):
-            assert not cleared.tags.getall(key)
+            assert not id3_access(cleared.tags).getall(key)
         else:
-            assert key not in cleared
+            assert cleared.tags is not None
+            assert key not in media_tags(cleared.tags)
     assert not tagger.auto_tag_media_file(native_track, comment="", composer="", copyright="")
 
 
@@ -761,7 +880,9 @@ def test_mp4_webp_is_converted_without_changing_source(native_track: Path) -> No
     assert tagger.main(["--file", str(native_track), "-n"]) == 0
     assert native_track.read_bytes() == original
     assert tagger.main(["--file", str(native_track)]) == 0
-    with Image.open(BytesIO(bytes(MP4(native_track)["covr"][0]))) as cover:
+    mp4_cover = media_values(mp4_file(native_track), "covr")[0]
+    assert isinstance(mp4_cover, MP4Cover)
+    with Image.open(BytesIO(bytes(mp4_cover))) as cover:
         assert cover.format == "JPEG"
         assert cover.size == (2, 2)
     assert (native_track.parent / "cover.webp").read_bytes() == WEBP

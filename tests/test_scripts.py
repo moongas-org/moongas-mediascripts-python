@@ -1,7 +1,7 @@
 import logging
 import os
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -382,10 +382,15 @@ def test_delete_scan_errors_prevent_deletion(tmp_path: Path, monkeypatch: pytest
     extra.touch()
     real_walk = os.walk
 
-    def failing_walk(path: Path, **kwargs):
-        if kwargs.get("onerror") is not None:
-            kwargs["onerror"](PermissionError("cannot scan"))
-        yield from real_walk(path, **kwargs)
+    def failing_walk(
+        path: Path,
+        topdown: bool = True,
+        onerror: Callable[[OSError], object] | None = None,
+        followlinks: bool = False,
+    ) -> Iterator[tuple[str, list[str], list[str]]]:
+        if onerror is not None:
+            onerror(PermissionError("cannot scan"))
+        yield from real_walk(path, topdown=topdown, onerror=onerror, followlinks=followlinks)
 
     monkeypatch.setattr(copy_module.os, "walk", failing_walk)
 
@@ -484,7 +489,8 @@ def test_copy_quiet_suppresses_skip_messages(
     if reason in {"identical", "newer", "existing"}:
         (target / name).write_text("source" if reason == "identical" else "different")
         os.utime(source / name, (100, 100))
-        os.utime(target / name, (200 if reason == "newer" else 50,) * 2)
+        timestamp = 200 if reason == "newer" else 50
+        os.utime(target / name, (timestamp, timestamp))
     if reason == "converted":
         (target / "cover.webp").write_text("converted")
     with caplog.at_level(logging.DEBUG):

@@ -2,6 +2,7 @@ import os
 import shlex
 import subprocess
 import sys
+from importlib.metadata import EntryPoint
 from pathlib import Path
 
 import pytest
@@ -17,6 +18,10 @@ SCRIPT_NAMES = {
 }
 
 
+def no_entry_points(**_kwargs: object) -> list[EntryPoint]:
+    return []
+
+
 def test_expected_copy_scripts_are_installed() -> None:
     assert {script.name for script in SCRIPTS} == SCRIPT_NAMES
     assert all(os.access(script, os.X_OK) for script in SCRIPTS)
@@ -25,7 +30,7 @@ def test_expected_copy_scripts_are_installed() -> None:
 def test_create_script_symlinks_uses_new_command_names(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(scripts_main.importlib.metadata, "entry_points", lambda **_: [])
+    monkeypatch.setattr(scripts_main.importlib.metadata, "entry_points", no_entry_points)
     scripts_main.create_script_symlinks(tmp_path)
     for script in SCRIPTS:
         link = tmp_path / script.stem.replace("_", "-")
@@ -42,7 +47,7 @@ def test_generated_symlink_executes_with_shared_helper(
     command = bin_dir / "copy-medialib"
     command.write_text('#!/bin/bash\nprintf "%s\\0" "$@"\n', encoding="utf-8")
     command.chmod(0o755)
-    monkeypatch.setattr(scripts_main.importlib.metadata, "entry_points", lambda **_: [])
+    monkeypatch.setattr(scripts_main.importlib.metadata, "entry_points", no_entry_points)
     scripts_main.create_script_symlinks(tmp_path)
     env = {
         **os.environ,

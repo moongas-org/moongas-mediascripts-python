@@ -30,6 +30,7 @@ set -euo pipefail
   --dst-path /data/Covers \
   --include-filenames cover.jpg \
   --dir-copy-mode PreserveStructure  \
+  --quiet \
   "$@"
 
 # Step 2: Convert JPEG (.jpg) image files to WEBP (.webp) in-place
@@ -71,4 +72,5 @@ set -euo pipefail
   --quality 80 \
   --archive-src /data/Covers/ \
   --archive-dst /data/Covers.tar.gz \
+  --quiet \
   "$@"

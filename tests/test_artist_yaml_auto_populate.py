@@ -1,12 +1,18 @@
 import logging
 from pathlib import Path
+from typing import Protocol, cast
 
 import pytest
 import yaml
-from mediascan.types.artist.artist_yaml_file import ArtistYamlFile
+from mediascan.types.artist.artist_yaml_file_loader import load_artist_yaml_file
 from mutagen.id3 import ID3, TPE1, TPE2
 
 from mediascripts.artist.artist_yaml import artist_yaml_auto_populate as populate
+
+
+class ID3Writer(Protocol):
+    def add(self, frame: TPE1 | TPE2) -> None: ...
+    def save(self, filething: Path) -> None: ...
 
 
 @pytest.fixture
@@ -24,7 +30,7 @@ def track_yaml(artist: Path, stem: str, data: object) -> Path:
 
 def media_file(artist: Path, name: str, albumartist: str = "", performer: str = "") -> Path:
     path = artist / "Album [2001]" / f"{name}.mp3"
-    tags = ID3()
+    tags = cast(ID3Writer, ID3())
     if albumartist:
         tags.add(TPE2(encoding=3, text=[albumartist]))
     if performer:
@@ -43,7 +49,7 @@ def test_yaml_preferred_over_media_and_album_artist_over_performer(artist: Path)
         "artistNames": ["YAML Artist"], "city": "", "countryCode": "",
         "regionCode": "", "languageCodes": [],
     }
-    loaded = ArtistYamlFile.from_yaml(path.read_text())
+    loaded = load_artist_yaml_file(path)
     assert loaded.artist_data.artist_names == ["YAML Artist"]
 
 
@@ -264,7 +270,10 @@ def test_reference_pattern_selects_examples_but_processes_missing_matches(
     existing.write_text("artistData:\n  artistNames: [Reference]\n")
     monkeypatch.setattr(populate, "MOONGAS_COLLECTION_ROOTDIR", str(tmp_path))
     monkeypatch.setattr(populate, "get_client", lambda: None)
-    monkeypatch.setattr(populate, "try_load_artist_yaml_for_skip", lambda path: False)
+    def skip_invalid(path: Path) -> bool:
+        return False
+
+    monkeypatch.setattr(populate, "try_load_artist_yaml_for_skip", skip_invalid)
     processed: list[Path] = []
     examples: list[str] = []
 
@@ -291,7 +300,10 @@ def test_cli_reference_pattern_is_forwarded(
     artist: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls: list[dict[str, object]] = []
-    monkeypatch.setattr(populate, "main_loop", lambda **kwargs: calls.append(kwargs))
+    def capture(**kwargs: object) -> None:
+        calls.append(kwargs)
+
+    monkeypatch.setattr(populate, "main_loop", capture)
 
     assert populate.main([
         "--dir", str(artist), "--reference-artist-dir-pattern", "[AB]*",
@@ -305,7 +317,10 @@ def test_cli_quiet_is_forwarded(
     artist: Path, monkeypatch: pytest.MonkeyPatch, flag: str,
 ) -> None:
     calls: list[dict[str, object]] = []
-    monkeypatch.setattr(populate, "main_loop", lambda **kwargs: calls.append(kwargs))
+    def capture(**kwargs: object) -> None:
+        calls.append(kwargs)
+
+    monkeypatch.setattr(populate, "main_loop", capture)
 
     assert populate.main(["--dir", str(artist), flag]) == 0
 
@@ -320,8 +335,14 @@ def test_quiet_suppresses_valid_skip_notices_without_changing_skip_behavior(
     path.write_text("artistData:\n  artistNames: [Artist]\n")
     original = path.read_bytes()
     monkeypatch.setattr(populate, "get_client", lambda: None)
-    monkeypatch.setattr(populate, "try_load_artist_yaml_for_skip", lambda path: True)
-    monkeypatch.setattr(populate, "validate_artist_yaml_file", lambda *args: None)
+    def skip_valid(path: Path) -> bool:
+        return True
+
+    def validate(*args: object) -> None:
+        pass
+
+    monkeypatch.setattr(populate, "try_load_artist_yaml_for_skip", skip_valid)
+    monkeypatch.setattr(populate, "validate_artist_yaml_file", validate)
     processed: set[Path] = set()
 
     with caplog.at_level(logging.INFO):

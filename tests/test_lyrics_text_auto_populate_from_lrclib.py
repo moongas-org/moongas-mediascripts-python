@@ -12,6 +12,28 @@ from mediascripts.lyrics.lyrics_text import lyrics_text_auto_populate as combine
 from mediascripts.lyrics.lyrics_text import lyrics_text_auto_populate_from_lrclib
 
 
+def empty_cache() -> dict[str, dict[str, str]]:
+    return {}
+
+
+def keep_order(tracks: list[Path]) -> None:
+    pass
+
+
+def no_sleep(seconds: float) -> None:
+    pass
+
+
+def standard_track_info(path: Path) -> lyrics_text_auto_populate_from_lrclib.TrackInfo:
+    return lyrics_text_auto_populate_from_lrclib.TrackInfo("Artist", "Track", "Album", 180)
+
+
+def timing_value(name: str) -> float:
+    value: object = getattr(lyrics_text_auto_populate_from_lrclib, name)
+    assert isinstance(value, float)
+    return value
+
+
 def test_main_returns_interrupted_exit_status(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -37,7 +59,7 @@ def test_file_argument_uses_same_track_for_media_or_yaml(
     target.touch()
     processed: list[Path] = []
     monkeypatch.setattr(
-        lyrics_text_auto_populate_from_lrclib, "load_lookup_cache", lambda: {}
+        lyrics_text_auto_populate_from_lrclib, "load_lookup_cache", empty_cache
     )
 
     def process(path: Path) -> str:
@@ -69,12 +91,15 @@ def test_yaml_without_media_uses_filename_metadata_without_parsing_yaml(
     assert lyrics_common.resolve_track_file(target) == target
     assert lyrics_text_auto_populate_from_lrclib.read_track_info(target) == info
     monkeypatch.setattr(
-        lyrics_text_auto_populate_from_lrclib, "load_lookup_cache", lambda: {}
+        lyrics_text_auto_populate_from_lrclib, "load_lookup_cache", empty_cache
     )
+    def lookup(actual: lyrics_text_auto_populate_from_lrclib.TrackInfo) -> dict[str, object] | None:
+        return {"plainLyrics": "Lyrics"} if actual == info else None
+
     monkeypatch.setattr(
         lyrics_text_auto_populate_from_lrclib,
         "lookup_lyrics",
-        lambda actual: {"plainLyrics": "Lyrics"} if actual == info else None,
+        lookup,
     )
     lyrics_text_auto_populate_from_lrclib.main_loop(0, specific_file=target)
     assert target.with_suffix(".txt").read_text() == "Lyrics\n"
@@ -190,7 +215,7 @@ def test_main_loop_shuffles_only_pending_lookups(
     )
     monkeypatch.setattr(lyrics_text_auto_populate_from_lrclib, "process_track", process)
     monkeypatch.setattr(
-        lyrics_text_auto_populate_from_lrclib.time, "sleep", lambda seconds: None
+        lyrics_text_auto_populate_from_lrclib.time, "sleep", no_sleep
     )
 
     lyrics_text_auto_populate_from_lrclib.main_loop(0, specific_dir=tmp_path)
@@ -211,9 +236,10 @@ def test_process_track_logs_timeout_without_traceback(
     info = lyrics_text_auto_populate_from_lrclib.TrackInfo(
         "Artist", "Track", "Album", 180
     )
-    monkeypatch.setattr(
-        lyrics_text_auto_populate_from_lrclib, "read_track_info", lambda path: info
-    )
+    def read_info(path: Path) -> lyrics_text_auto_populate_from_lrclib.TrackInfo:
+        return info
+
+    monkeypatch.setattr(lyrics_text_auto_populate_from_lrclib, "read_track_info", read_info)
 
     def fail_request(*args: object, **kwargs: object) -> None:
         error = TimeoutError("The read operation timed out")
@@ -246,9 +272,10 @@ def test_process_track_logs_http_error_without_traceback(
     info = lyrics_text_auto_populate_from_lrclib.TrackInfo(
         "Artist", "Track", "Album", 180
     )
-    monkeypatch.setattr(
-        lyrics_text_auto_populate_from_lrclib, "read_track_info", lambda path: info
-    )
+    def read_info(path: Path) -> lyrics_text_auto_populate_from_lrclib.TrackInfo:
+        return info
+
+    monkeypatch.setattr(lyrics_text_auto_populate_from_lrclib, "read_track_info", read_info)
     monkeypatch.setattr(lyrics_text_auto_populate_from_lrclib, "LRCLIB_MAX_ATTEMPTS", 1)
     monkeypatch.setattr(
         lyrics_text_auto_populate_from_lrclib, "_request_delay_seconds", 0.5
@@ -270,7 +297,7 @@ def test_process_track_logs_http_error_without_traceback(
     assert all(record.exc_info is None for record in caplog.records)
     assert "Traceback" not in caplog.text
     assert not track.with_suffix(".txt").exists()
-    assert lyrics_text_auto_populate_from_lrclib._request_delay_seconds == 1.0
+    assert timing_value("_request_delay_seconds") == 1.0
 
 
 @pytest.mark.parametrize("code", [400, 401, 404, 429, 499, 500, 503, 599])
@@ -296,7 +323,7 @@ def test_http_errors_increase_delay_even_on_final_attempt(
             with pytest.raises(HTTPError):
                 lyrics_text_auto_populate_from_lrclib.lrclib_request("/api/get", {})
         assert (
-            lyrics_text_auto_populate_from_lrclib._request_delay_seconds
+            timing_value("_request_delay_seconds")
             == expected_delay
         )
 
@@ -326,14 +353,14 @@ def test_request_does_not_retry_inline_and_records_retry_after(
     assert calls == [503]
     assert sleeps == []
     assert (
-        lyrics_text_auto_populate_from_lrclib._retry_after_seconds
+        timing_value("_retry_after_seconds")
         == {
             "0": 0.0,
             "10": 10.0,
             "invalid": 5.0,
         }[retry_after]
     )
-    assert lyrics_text_auto_populate_from_lrclib._request_delay_seconds == 1.5
+    assert timing_value("_request_delay_seconds") == 1.5
 
 
 def test_failed_tracks_go_to_back_of_queue_with_five_attempt_limit(
@@ -343,7 +370,7 @@ def test_failed_tracks_go_to_back_of_queue_with_five_attempt_limit(
     for track in tracks:
         track.touch()
     monkeypatch.setattr(
-        lyrics_text_auto_populate_from_lrclib.random, "shuffle", lambda pending: None
+        lyrics_text_auto_populate_from_lrclib.random, "shuffle", keep_order
     )
     monkeypatch.setattr(
         lyrics_text_auto_populate_from_lrclib,
@@ -359,7 +386,7 @@ def test_failed_tracks_go_to_back_of_queue_with_five_attempt_limit(
     def process(track: Path) -> str:
         processed.append(track)
         if track == tracks[0]:
-            lyrics_text_auto_populate_from_lrclib._retry_after_seconds = 10.0
+            monkeypatch.setattr(lyrics_text_auto_populate_from_lrclib, "_retry_after_seconds", 10.0)
             return lyrics_text_auto_populate_from_lrclib.STATUS_RETRY
         if track == tracks[1] and processed.count(track) == 1:
             return lyrics_text_auto_populate_from_lrclib.STATUS_RETRY
@@ -393,7 +420,7 @@ def test_every_request_logs_endpoint_parameters_and_success_or_fallback(
 ) -> None:
     calls: list[str] = []
     monkeypatch.setattr(
-        lyrics_text_auto_populate_from_lrclib.time, "sleep", lambda seconds: None
+        lyrics_text_auto_populate_from_lrclib.time, "sleep", no_sleep
     )
     monkeypatch.setattr(
         lyrics_text_auto_populate_from_lrclib, "_request_delay_seconds", 0.5
@@ -431,20 +458,17 @@ def test_http_failure_moves_to_next_track_before_retrying(
     for title in ("First", "Second"):
         (tmp_path / f"{title}.mp3").touch()
     monkeypatch.setattr(
-        lyrics_text_auto_populate_from_lrclib.random, "shuffle", lambda pending: None
+        lyrics_text_auto_populate_from_lrclib.random, "shuffle", keep_order
     )
     monkeypatch.setattr(
         lyrics_text_auto_populate_from_lrclib,
         "LOOKUP_CACHE_PATH",
         tmp_path / "cache.json",
     )
-    monkeypatch.setattr(
-        lyrics_text_auto_populate_from_lrclib,
-        "read_track_info",
-        lambda path: lyrics_text_auto_populate_from_lrclib.TrackInfo(
-            "Artist", path.stem, "Album", 180
-        ),
-    )
+    def read_info(path: Path) -> lyrics_text_auto_populate_from_lrclib.TrackInfo:
+        return lyrics_text_auto_populate_from_lrclib.TrackInfo("Artist", path.stem, "Album", 180)
+
+    monkeypatch.setattr(lyrics_text_auto_populate_from_lrclib, "read_track_info", read_info)
     calls: list[str] = []
     sleeps: list[float] = []
     monkeypatch.setattr(
@@ -496,9 +520,10 @@ def test_increased_delay_applies_to_search_and_next_track_and_resets_each_run(
     info = lyrics_text_auto_populate_from_lrclib.TrackInfo(
         "Artist", "Track", "Album", 180
     )
-    monkeypatch.setattr(
-        lyrics_text_auto_populate_from_lrclib, "read_track_info", lambda path: info
-    )
+    def read_info(path: Path) -> lyrics_text_auto_populate_from_lrclib.TrackInfo:
+        return info
+
+    monkeypatch.setattr(lyrics_text_auto_populate_from_lrclib, "read_track_info", read_info)
     sleeps: list[float] = []
     monkeypatch.setattr(
         lyrics_text_auto_populate_from_lrclib.time, "sleep", sleeps.append
@@ -512,7 +537,7 @@ def test_increased_delay_applies_to_search_and_next_track_and_resets_each_run(
         sleeps.clear()
         lyrics_text_auto_populate_from_lrclib.main_loop(0.5, specific_dir=tmp_path)
         assert sleeps == [1.0, 1.5, 2.0]
-        assert lyrics_text_auto_populate_from_lrclib._request_delay_seconds == 2.5
+        assert timing_value("_request_delay_seconds") == 2.5
 
 
 @pytest.mark.parametrize("command", ["combined", "lrclib"])
@@ -532,9 +557,9 @@ def test_cli_backoff_applies_to_search_and_next_track(
         (tmp_path / name).touch()
     module = lyrics_text_auto_populate_from_lrclib
     monkeypatch.setattr(module, "LOOKUP_CACHE_PATH", tmp_path / "cache.json")
-    monkeypatch.setattr(module.random, "shuffle", lambda tracks: None)
+    monkeypatch.setattr(module.random, "shuffle", keep_order)
     monkeypatch.setattr(
-        module, "read_track_info", lambda path: module.TrackInfo("Artist", "Track", "Album", 180),
+        module, "read_track_info", standard_track_info,
     )
     sleeps: list[float] = []
     monkeypatch.setattr(module.time, "sleep", sleeps.append)
@@ -565,7 +590,7 @@ def test_cli_backoff_zero_disables_retry_after(
     module = lyrics_text_auto_populate_from_lrclib
     monkeypatch.setattr(module, "LOOKUP_CACHE_PATH", tmp_path / "cache.json")
     monkeypatch.setattr(
-        module, "read_track_info", lambda path: module.TrackInfo("Artist", "Track", "Album", 180),
+        module, "read_track_info", standard_track_info,
     )
     sleeps: list[float] = []
     monkeypatch.setattr(module.time, "sleep", sleeps.append)
@@ -637,9 +662,10 @@ def test_process_track_saves_without_replacing_concurrently_created_lyrics(
     info = lyrics_text_auto_populate_from_lrclib.TrackInfo(
         "Artist", "Track", "Album", 180
     )
-    monkeypatch.setattr(
-        lyrics_text_auto_populate_from_lrclib, "read_track_info", lambda path: info
-    )
+    def read_info(path: Path) -> lyrics_text_auto_populate_from_lrclib.TrackInfo:
+        return info
+
+    monkeypatch.setattr(lyrics_text_auto_populate_from_lrclib, "read_track_info", read_info)
 
     def lookup(
         track_info: lyrics_text_auto_populate_from_lrclib.TrackInfo,

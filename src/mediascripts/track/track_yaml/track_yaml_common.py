@@ -10,7 +10,7 @@ import tempfile
 from collections.abc import Callable, Iterator, Mapping
 from difflib import unified_diff
 from pathlib import Path
-from typing import Protocol, cast
+from typing import Protocol, TextIO, cast
 
 import mutagen
 from dataclass_wizard import fromdict
@@ -49,6 +49,10 @@ TRACK_ERRORS = (
 
 class TextWriter(Protocol):
     def write(self, text: str, /) -> int: ...
+
+
+class _YamlLoader(Protocol):
+    def load(self, stream: TextIO) -> object: ...
 
 
 class _YamlRepresenter(Protocol):
@@ -153,7 +157,7 @@ def load_track_metadata(track_path: Path) -> tuple[TrackData, EasyID3] | None:
         return None
     yaml_path = track_path.with_suffix(".yml")
     with yaml_path.open(encoding="utf-8") as stream:
-        document: object = track_yaml(typ="safe").load(stream)
+        document = cast(_YamlLoader, track_yaml(typ="safe")).load(stream)
     if not is_mapping(document):
         raise ValueError("Expected a track YAML mapping, not a sequence")
     data = document.get("trackData", document.get("track_data"))

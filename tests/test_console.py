@@ -38,8 +38,14 @@ def test_create_script_symlinks_uses_track_yaml_auto_create(
         dist=SimpleNamespace(name="mediascripts"),
     )
     monkeypatch.setattr(scripts_main, "__file__", str(tmp_path / "main.py"))
-    monkeypatch.setattr(scripts_main.importlib.metadata, "entry_points", lambda **_: [entry])
-    monkeypatch.setattr(scripts_main.shutil, "which", lambda name: str(executable) if name == entry.name else None)
+    def fake_entry_points(**_kwargs: object) -> list[SimpleNamespace]:
+        return [entry]
+
+    def fake_which(name: str) -> str | None:
+        return str(executable) if name == entry.name else None
+
+    monkeypatch.setattr(scripts_main.importlib.metadata, "entry_points", fake_entry_points)
+    monkeypatch.setattr(scripts_main.shutil, "which", fake_which)
 
     scripts_main.create_script_symlinks(destination)
 
@@ -53,7 +59,12 @@ def test_every_console_script_routes_to_its_original_main(
 ) -> None:
     module, attribute = entry_point.split(":")
     assert module == "mediascripts.console"
-    assert attribute == name.replace("-", "_")
+    expected_attribute = (
+        "fill_acoustid_results_with_musicbrainz_recordings"
+        if name == "acoustid-musicbrainz-recordings"
+        else name.replace("-", "_")
+    )
+    assert attribute == expected_attribute
     script = getattr(console, attribute)
     assert isinstance(script, console.ConsoleScript)
     assert script.module.rsplit(".", 1)[-1] == ("__main__" if name == "mediascripts" else attribute)

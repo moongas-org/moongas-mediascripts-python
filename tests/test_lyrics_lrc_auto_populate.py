@@ -52,7 +52,10 @@ def test_file_argument_aligns_media_for_media_or_yaml_input(
         ) -> Model:
             return model
 
-    monkeypatch.setattr(lrc, "import_module", lambda name: FasterWhisper())
+    def import_whisper(name: str) -> FasterWhisper:
+        return FasterWhisper()
+
+    monkeypatch.setattr(lrc, "import_module", import_whisper)
     monkeypatch.setattr(sys, "argv", ["lyrics-lrc-auto-populate", "--file", str(target)])
     assert lrc.main() == 0
     assert model.calls == [(str(track), "en")]
@@ -103,7 +106,10 @@ def test_yaml_alignment_uses_preferred_available_media(
         ) -> Model:
             return model
 
-    monkeypatch.setattr(lrc, "import_module", lambda name: FasterWhisper())
+    def import_whisper(name: str) -> FasterWhisper:
+        return FasterWhisper()
+
+    monkeypatch.setattr(lrc, "import_module", import_whisper)
     assert lrc.main_loop(specific_file=target) == 0
     assert [call[0] for call in model.calls] == [str(target.with_suffix(available[0]))]
     assert target.with_suffix(".lrc").exists()
@@ -145,7 +151,7 @@ def test_process_aligns_exact_existing_text_and_exports_lrc(tmp_path: Path) -> N
         def __init__(self) -> None:
             self.calls: list[tuple[str, str]] = []
 
-        def align(self, audio_path: str, text: str) -> list[lrc.TimedWord]:
+        def align(self, audio_path: str, text: str) -> list[lrc.AlignedWord]:
             self.calls.append((audio_path, text))
             return [lrc.TimedWord(1.235), lrc.TimedWord(61.5), lrc.TimedWord(62.0), lrc.TimedWord(63.0)]
 
@@ -197,7 +203,10 @@ def test_use_lyrics_txt_loads_forced_aligner_and_preserves_line_breaks(
                 ],
             }
 
-    monkeypatch.setattr(lrc, "import_module", lambda name: WhisperX())
+    def import_whisperx(name: str) -> WhisperX:
+        return WhisperX()
+
+    monkeypatch.setattr(lrc, "import_module", import_whisperx)
     monkeypatch.setattr(sys, "argv", [
         "lyrics-lrc-auto-populate", "--file", str(track), "--device", "cpu",
         "--use-lyrics-txt",
@@ -247,7 +256,10 @@ def test_batch_processes_eligible_tracks_in_shuffled_order(
             return model
 
     monkeypatch.setattr(lrc, "MOONGAS_COLLECTION_ROOTDIR", str(tmp_path))
-    monkeypatch.setattr(lrc, "import_module", lambda name: FasterWhisper())
+    def import_whisper(name: str) -> FasterWhisper:
+        return FasterWhisper()
+
+    monkeypatch.setattr(lrc, "import_module", import_whisper)
     monkeypatch.setattr(files.random, "shuffle", reverse_order)
     assert lrc.main_loop(specific_dir=None if collection else album) == 0
     assert shuffled == [[first, second]]
@@ -315,7 +327,7 @@ def test_failed_tracks_log_errors_and_leave_no_lrc(
         track.with_suffix(".txt").write_bytes(b"\xff")
 
     class FailingModel:
-        def align(self, audio_path: str, text: str) -> list[lrc.TimedWord]:
+        def align(self, audio_path: str, text: str) -> list[lrc.AlignedWord]:
             if failure == "runtime":
                 raise RuntimeError("Alignment failed")
             if failure == "none":
@@ -357,11 +369,14 @@ def test_listing_or_no_work_never_imports_faster_whisper(
         pytest.fail("Whisper must not be imported in listing mode or with no eligible tracks")
 
     monkeypatch.setattr(lrc, "import_module", unexpected_import)
-    kwargs = {"specific_file": track} if target == "file" else {"specific_dir": tmp_path}
     if target == "none":
         track.with_suffix(".lrc").touch()
     with caplog.at_level(logging.INFO):
-        assert lrc.main_loop(align_enabled=target == "none", **kwargs) == 0
+        assert lrc.main_loop(
+            align_enabled=target == "none",
+            specific_file=track if target == "file" else None,
+            specific_dir=tmp_path if target != "file" else None,
+        ) == 0
     if target != "none":
         assert str(track.with_suffix(".lrc")) in caplog.text
 
@@ -390,7 +405,10 @@ def test_batch_loads_model_once_continues_after_error_and_returns_failure(
             loads.append((name, device, compute_type))
             return model
 
-    monkeypatch.setattr(lrc, "import_module", lambda name: FasterWhisper())
+    def import_whisper(name: str) -> FasterWhisper:
+        return FasterWhisper()
+
+    monkeypatch.setattr(lrc, "import_module", import_whisper)
     with caplog.at_level(logging.INFO):
         assert lrc.main_loop(specific_dir=tmp_path, model_name="medium", device="cpu") == 1
     assert loads == [("medium", "cpu", "int8")]
@@ -469,7 +487,10 @@ def test_cli_cpu_flag_controls_model_device(
             devices.append((name, device, compute_type))
             return Model()
 
-    monkeypatch.setattr(lrc, "import_module", lambda name: FasterWhisper())
+    def import_whisper(name: str) -> FasterWhisper:
+        return FasterWhisper()
+
+    monkeypatch.setattr(lrc, "import_module", import_whisper)
     monkeypatch.setattr(sys, "argv", ["lyrics-lrc-auto-populate", "--file", str(track), *options])
     assert lrc.main() == 0
     assert devices == [("small", expected_device or "auto", "int8")]

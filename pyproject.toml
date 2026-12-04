@@ -58,7 +58,7 @@ mediatest = { git = "https://github.com/moongas-org/moongas-mediatest-python-pyt
 [project.scripts]
 mediascripts = "mediascripts.console:mediascripts"
 acoustid = "mediascripts.console:acoustid"
-musicbrainz = "mediascripts.console:musicbrainz"
+acoustid-musicbrainz-recordings = "mediascripts.console:fill_acoustid_results_with_musicbrainz_recordings"
 spotify = "mediascripts.console:spotify"
 artist-countries-to-mapgraph-json = "mediascripts.console:artist_countries_to_mapgraph_json"
 artist-yaml-auto-populate = "mediascripts.console:artist_yaml_auto_populate"

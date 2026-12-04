@@ -2369,7 +2369,7 @@ def test_empty_track_search_broadens_without_selecting_if_still_empty(
     network.side_effect = [BytesIO(b'{"recordings": []}'), BytesIO(b'{"recordings": []}')]
     assert not populate.main_loop(source, tmp_path / "Music")
     assert network.call_count == 2
-    queries = [parse_qs(urlsplit(call.args[0].full_url).query)["query"][0] for call in network.call_args_list]
+    queries = [parse_qs(urlsplit(cast(Request, call.args[0]).full_url).query)["query"][0] for call in network.call_args_list]
     assert queries == ['artist:"Artist" AND recording:"Album"', 'recording:"Album"']
     assert client.chat.completions.create.call_count == 1
     assert source.read_text() == "Converter - Conquerer\n"
@@ -2393,7 +2393,7 @@ def test_track_search_falls_back_for_compilation_credit(
     tracks = cast(list[dict[str, object]], media[0]["tracks"])
     tracks[0]["title"] = "Red Alert Chant"
     tracks[0]["artist-credit"] = [{"name": "DJ Premiere"}]
-    candidate = {
+    candidate: dict[str, object] = {
         "id": RECORDING_ID,
         "title": "Red Alert Chant",
         "artist-credit": [{"name": "DJ Premiere"}],
@@ -2408,7 +2408,7 @@ def test_track_search_falls_back_for_compilation_credit(
     ]
     assert populate.main_loop(source, tmp_path / "Music")
     search_calls = network.call_args_list[:-1]
-    queries = [parse_qs(urlsplit(call.args[0].full_url).query)["query"][0] for call in search_calls]
+    queries = [parse_qs(urlsplit(cast(Request, call.args[0]).full_url).query)["query"][0] for call in search_calls]
     assert queries[:2] == [
         'artist:"Kool DJ Red Alert" AND recording:"Red Alert Chant"',
         'recording:"Red Alert Chant" AND date:[1990 TO 1990-12-31]',
@@ -2442,10 +2442,10 @@ def test_broadened_search_uses_only_unambiguous_request_years(
     monkeypatch.setattr(populate.time, "sleep", MagicMock())
     with pytest.raises(populate.NoCatalogueMatch):
         populate.resolve_request(text, cast(OpenAI, client), populate.MusicBrainz())
-    assert parse_qs(urlsplit(network.call_args_list[1].args[0].full_url).query)["query"] == [expected_query]
+    assert parse_qs(urlsplit(cast(Request, network.call_args_list[1].args[0]).full_url).query)["query"] == [expected_query]
     if "date:" in expected_query:
         assert network.call_count == 3
-        assert parse_qs(urlsplit(network.call_args_list[2].args[0].full_url).query)["query"] == [f'recording:"{title}"']
+        assert parse_qs(urlsplit(cast(Request, network.call_args_list[2].args[0]).full_url).query)["query"] == [f'recording:"{title}"']
     else:
         assert network.call_count == 2
 

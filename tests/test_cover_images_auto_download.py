@@ -34,6 +34,14 @@ LARGE_WEBP = make_image("WEBP", (1500, 1500))
 TEST_USER_AGENT = "Test Chromium User-Agent"
 
 
+def search_jpeg(artist: str, album: str, year: int) -> list[str]:
+    return ["https://example.com/big.jpg"]
+
+
+def search_webp(artist: str, album: str, year: int) -> list[str]:
+    return ["https://example.com/big.webp"]
+
+
 def archive_metadata(*images: dict[str, object]) -> BytesIO:
     return BytesIO(json.dumps({"images": images}).encode())
 
@@ -141,6 +149,7 @@ def test_download_image_sends_browser_user_agent(monkeypatch: pytest.MonkeyPatch
     try:
         with download.google_images_search() as (search, user_agent):
             candidate, = search("A", "B", 2000)
+            assert isinstance(candidate, str)
             assert download.download_image(candidate, user_agent) == SMALL_JPEG
     except download.GoogleImagesError as error:
         if "Executable doesn't exist" not in str(error):
@@ -224,7 +233,7 @@ def test_process_album_downloads_and_saves_jpeg(
 ) -> None:
     mock_downloads(monkeypatch, {"https://example.com/big.jpg": LARGE_JPEG})
 
-    assert download.process_album(album, lambda *_: ["https://example.com/big.jpg"], user_agent=TEST_USER_AGENT)
+    assert download.process_album(album, search_jpeg, user_agent=TEST_USER_AGENT)
 
     cover = album / "cover.jpg"
     assert cover.read_bytes() == LARGE_JPEG
@@ -236,7 +245,7 @@ def test_process_album_converts_non_jpeg(
 ) -> None:
     mock_downloads(monkeypatch, {"https://example.com/big.webp": LARGE_WEBP})
 
-    assert download.process_album(album, lambda *_: ["https://example.com/big.webp"], user_agent=TEST_USER_AGENT)
+    assert download.process_album(album, search_webp, user_agent=TEST_USER_AGENT)
 
     with Image.open(album / "cover.jpg") as image:
         assert image.format == "JPEG"
@@ -257,7 +266,7 @@ def test_process_album_force_replaces_cover_with_backup(
     mock_downloads(monkeypatch, {"https://example.com/big.jpg": LARGE_JPEG})
 
     assert download.process_album(
-        album, lambda *_: ["https://example.com/big.jpg"], force=True, user_agent=TEST_USER_AGENT,
+        album, search_jpeg, force=True, user_agent=TEST_USER_AGENT,
     )
     assert (album / "cover.jpg").read_bytes() == LARGE_JPEG
     assert (album / "cover.jpg.bak").read_bytes() == SMALL_JPEG
@@ -276,7 +285,10 @@ def test_process_album_continues_past_failed_downloads(
         return images[url]
 
     monkeypatch.setattr(download, "download_image", fake_download)
-    assert download.process_album(album, lambda *_: urls, user_agent=TEST_USER_AGENT)
+    def search(artist: str, album: str, year: int) -> list[str]:
+        return urls
+
+    assert download.process_album(album, search, user_agent=TEST_USER_AGENT)
     assert (album / "cover.jpg").read_bytes() == LARGE_JPEG
 
 
@@ -292,7 +304,7 @@ def test_process_album_dry_run_saves_nothing(
     )
 
     assert download.process_album(
-        album, lambda *_: ["https://example.com/big.jpg"], dry_run=True, user_agent=TEST_USER_AGENT,
+        album, search_jpeg, dry_run=True, user_agent=TEST_USER_AGENT,
     )
     client.chat.completions.create.assert_called_once()
     assert not (album / "cover.jpg").exists()
@@ -406,7 +418,7 @@ def test_musicbrainz_saves_largest_matching_front_art_without_google_or_llm(
     wrong_year = "00000000-0000-0000-0000-000000000001"
     wrong_artist = "00000000-0000-0000-0000-000000000002"
     matched = "00000000-0000-0000-0000-000000000003"
-    payload = {"release-groups": [
+    payload: dict[str, object] = {"release-groups": [
         {"id": wrong_year, "title": "Album. Name", "artist-credit": [{"name": "Artist.Name"}], "first-release-date": "2003"},
         {"id": wrong_artist, "title": "Album. Name", "artist-credit": [{"name": "Different Artist"}], "first-release-date": "1999"},
         {"id": matched, "title": "Album Name", "artist-credit": [{"name": "Artist Name"}], "first-release-date": "1999-10-12"},
@@ -464,7 +476,7 @@ def test_musicbrainz_falls_back_in_order_to_usable_artwork(
     pressing_path = f"/release/{pressing}"
     parent_path = f"/release-group/{parent}"
     paths: list[str] = []
-    credits = [{"name": "Huey Lewis & the News", "artist": {"name": artist}}]
+    credits: list[dict[str, object]] = [{"name": "Huey Lewis & the News", "artist": {"name": artist}}]
     archive = download.COVER_ART_ARCHIVE_URL
 
     def fake_urlopen(request: Request, timeout: int) -> BytesIO:
@@ -474,7 +486,7 @@ def test_musicbrainz_falls_back_in_order_to_usable_artwork(
         match url.path:
             case "/ws/2/release-group":
                 assert query["query"] == [f'artist:"{artist}" AND releasegroup:"{title}"']
-                payload = {"release-groups": [{
+                payload: dict[str, object] = {"release-groups": [{
                     "id": single, "title": title, "primary-type": "Single", "artist-credit": credits,
                 }]}
             case "/ws/2/release":
@@ -482,7 +494,7 @@ def test_musicbrainz_falls_back_in_order_to_usable_artwork(
                 payload = {"releases": [{"id": pressing}]}
             case "/ws/2/recording":
                 assert query["query"] == [f'recording:"{title}" AND artist:"{artist}" AND primarytype:album']
-                releases = [
+                releases: list[dict[str, object]] = [
                     {"status": "Official", "artist-credit": credits, "date": "1982", "release-group": {
                         "id": compilation, "title": "Greatest Hits", "primary-type": "Album",
                         "secondary-types": ["Compilation"],
@@ -569,10 +581,10 @@ def test_discogs_fallback_order(
             raise HTTPError(request.full_url, 404, "Not Found", Message(), None)
         match event:
             case "/ws/2/release-group":
-                groups = [] if winner == "no-group" else [{
+                groups: list[dict[str, object]] = [] if winner == "no-group" else [{
                     "id": group, "title": title, "primary-type": "Single", "artist-credit": [{"name": artist}],
                 }]
-                payload = {"release-groups": groups}
+                payload: dict[str, object] = {"release-groups": groups}
             case "/ws/2/release":
                 assert query["inc"] == ["url-rels"]
                 payload = {"releases": [{"id": pressing, "relations": [{
@@ -737,7 +749,10 @@ def test_musicbrainz_correction_uses_originals_on_failure_or_no_match(
         MagicMock(return_value=model_client(answer))
     )
     monkeypatch.setattr(download, "get_client", client_provider)
-    search = MagicMock(side_effect=lambda artist, album, year: ["original-url"] if artist == "Original" else [])
+    def search_original(artist: str, album: str, year: int) -> list[str]:
+        return ["original-url"] if artist == "Original" else []
+
+    search = MagicMock(side_effect=search_original)
 
     assert list(download.search_with_metadata_correction(search, "Original", "Title", 1980)) == [
         (download.ArtworkCandidate(["original-url"]), "Original", "Title"),

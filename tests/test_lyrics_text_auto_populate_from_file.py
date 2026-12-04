@@ -17,6 +17,7 @@ from mediascripts.lyrics.lyrics_text import lyrics_text_common
 @dataclass
 class Segment:
     text: str
+    start: float = 0.0
 
 
 class Model:
@@ -35,7 +36,7 @@ def make_track(directory: Path, name: str = "01 - Track.mp3") -> Path:
     return track
 
 
-def install_model(monkeypatch: pytest.MonkeyPatch, model: Model) -> list[tuple[str, str | None]]:
+def install_model(monkeypatch: pytest.MonkeyPatch, model: Model) -> list[tuple[str, str, str]]:
     loads: list[tuple[str, str, str]] = []
 
     class Whisper:
@@ -377,5 +378,10 @@ def test_cli_rejects_conflicting_targets(monkeypatch: pytest.MonkeyPatch) -> Non
 
 
 def test_console_script_is_registered() -> None:
+    from mediascripts import console
+
     config = tomllib.loads((Path(__file__).parents[1] / "pyproject.toml").read_text())
-    assert config["project"]["scripts"]["lyrics-text-auto-populate-from-file"] == f"{text.__name__}:main"
+    assert config["project"]["scripts"]["lyrics-text-auto-populate-from-file"] == (
+        "mediascripts.console:lyrics_text_auto_populate_from_file"
+    )
+    assert console.lyrics_text_auto_populate_from_file.module == text.__name__

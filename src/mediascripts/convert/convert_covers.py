@@ -1,10 +1,14 @@
 import argparse
+import logging
 import os
+from dataclasses import dataclass
 from pathlib import Path
 import subprocess
 
-from mediascan.utils.log import log_arguments
-from mediascan.utils.path import get_size_human_readable
+from mediascan.utils.log.log_arguments import log_arguments
+from mediascan.utils.path.path_utils import get_size_human_readable
+
+logger = logging.getLogger(__name__)
 
 """
 Script to batch convert covers from jpg to webp (in place),
@@ -45,6 +49,11 @@ $ rsync -ahvP /data/Covers/ root@$DROPLET_IP:/var/www/html/Covers/ --delete
 
 """
 
+@dataclass
+class ConversionStats:
+    failed: int = 0
+
+
 @log_arguments
 def convert_medialib_cover_images_inplace(
     src_path: Path,
@@ -56,12 +65,16 @@ def convert_medialib_cover_images_inplace(
     dry_run: bool = False,
     delete_src_file: bool = True,
     overwrite: bool = False,
+    quiet: bool = False,
+    stats: ConversionStats | None = None,
 ) -> int:
     """
     Recursively batch convert images (in place) from one format to another,
     with the specified resolution and quality settings.
 
-    Returns the number it converted (or would have converted if not dry_run)
+    Returns the number converted (or that would be converted in a dry run).
+    Failed conversions are logged and skipped, leaving the source file intact.
+    If stats is supplied, its failed count is incremented for each failed conversion.
 
     src_path: path to medialib e.g. '/data/Music'
     src_fname: the source filename to match e.g. 'cover.jpg'
@@ -76,14 +89,16 @@ def convert_medialib_cover_images_inplace(
             skip = False
             for keyword in exclude_keywords:
                 if str(src_file_abs_path).find(keyword) != -1:
-                    print(f"Skipping file '{src_file_abs_path}' based on exclude keyword '{keyword}'")
+                    if not quiet:
+                        print(f"Skipping file '{src_file_abs_path}' based on exclude keyword '{keyword}'")
                     skip = True
             if skip:
                 continue
             if fname == src_fname:
                 if dst_file_abs_path.exists() and not overwrite:
-                    print(f"Skipping file '{src_file_abs_path}' because destination file '{dst_file_abs_path}' exists "
-                        "and `--overwrite` was not specified")
+                    if not quiet:
+                        print(f"Skipping file '{src_file_abs_path}' because destination file '{dst_file_abs_path}' exists "
+                            "and `--overwrite` was not specified")
                 else:
                     if not dry_run:
                         cmd = [
@@ -95,11 +110,19 @@ def convert_medialib_cover_images_inplace(
                             str(quality),
                             dst_fname,
                         ]
-                        print(f"Convert cmd={cmd} cwd={root}")
-                        subprocess.run(cmd, cwd=root, check=True)
+                        if not quiet:
+                            print(f"Convert cmd={cmd} cwd={root}")
+                        try:
+                            subprocess.run(cmd, cwd=root, check=True)
+                        except subprocess.CalledProcessError as error:
+                            logger.error("Failed to convert '%s' (exit status %s)", src_file_abs_path, error.returncode)
+                            if stats is not None:
+                                stats.failed += 1
+                            continue
                         if delete_src_file:
                             os.remove(src_file_abs_path)
-                            print(f"Removed source file '{src_file_abs_path}'")
+                            if not quiet:
+                                print(f"Removed source file '{src_file_abs_path}'")
                     count += 1
     return count
 
@@ -115,12 +138,15 @@ def convert_medialibs_cover_images_inplace(
     dry_run: bool = False,
     delete_src_file: bool = True,
     overwrite: bool = False,
+    quiet: bool = False,
 ) -> int:
-    print("Converting cover images (in-place)")
+    if not quiet:
+        print("Converting cover images (in-place)")
 
     grand_total: int = 0
+    grand_total_failed = 0
     for src_path in src_paths:
-        # Assuming convert_medialib_cover_images_inplace is defined elsewhere in your module
+        stats = ConversionStats()
         count = convert_medialib_cover_images_inplace(
             src_path,
             src_filename,
@@ -131,15 +157,20 @@ def convert_medialibs_cover_images_inplace(
             dry_run=dry_run,
             delete_src_file=delete_src_file,
             overwrite=overwrite,
+            quiet=quiet,
+            stats=stats,
         )
         print(f"Total converted for medialib dir {src_path}: {count}")
+        print(f"Total failed to convert for medialib dir {src_path}: {stats.failed}")
         grand_total += count
+        grand_total_failed += stats.failed
 
     print(f"Grand total converted for all medialib dirs: {grand_total}")
+    print(f"Grand total failed to convert for all medialib dirs: {grand_total_failed}")
     return grand_total
 
 
-def make_archive(src_path: Path, dst_path: Path) -> None:
+def make_archive(src_path: Path, dst_path: Path, quiet: bool = False) -> None:
     """
     src_path: path to the source directory to compress
     dst_path: path to the .tgz file to output
@@ -148,10 +179,12 @@ def make_archive(src_path: Path, dst_path: Path) -> None:
     dst_path = dst_path.resolve()
 
     if dst_path.exists():
-        print(f"Removing existing archive {dst_path}")
+        if not quiet:
+            print(f"Removing existing archive {dst_path}")
         os.remove(dst_path)
 
-    print(f"Creating archive '{dst_path}' from '{src_path.name}'...")
+    if not quiet:
+        print(f"Creating archive '{dst_path}' from '{src_path.name}'...")
     
     # Run tar inside the parent directory of src_path
     subprocess.run(
@@ -159,7 +192,8 @@ def make_archive(src_path: Path, dst_path: Path) -> None:
         cwd=src_path.parent,
         check=True,
     )
-    print(f"Created archive: {dst_path} (size: {get_size_human_readable(dst_path)})")
+    if not quiet:
+        print(f"Created archive: {dst_path} (size: {get_size_human_readable(dst_path)})")
 
 
 def parse_args() -> argparse.Namespace:
@@ -220,6 +254,11 @@ def parse_args() -> argparse.Namespace:
         default=False,
         help="Overwrite target file if it already exists."
     )
+    parser.add_argument(
+        "-q", "--quiet",
+        action="store_true",
+        help="Suppress routine messages; retain totals, warnings, and errors."
+    )
 
     # Archive arguments
     parser.add_argument(
@@ -244,26 +283,34 @@ def parse_args() -> argparse.Namespace:
 
 
 def main() -> None:
+    logging.basicConfig(format="%(levelname)s: %(message)s")
     args = parse_args()
+    original_level = logger.level
+    if args.quiet:
+        logger.setLevel(max(logger.getEffectiveLevel(), logging.WARNING))
+    try:
+        count_converted: int = convert_medialibs_cover_images_inplace(
+            src_paths=args.src_paths,
+            src_filename=args.src_filename,
+            dst_filename=args.dst_filename,
+            exclude_keywords=args.exclude_keywords,
+            resolution=args.resolution,
+            quality=args.quality,
+            dry_run=args.dry_run,
+            delete_src_file=args.delete_src_file,
+            overwrite=args.overwrite,
+            quiet=args.quiet,
+        )
 
-    count_converted: int = convert_medialibs_cover_images_inplace(
-        src_paths=args.src_paths,
-        src_filename=args.src_filename,
-        dst_filename=args.dst_filename,
-        exclude_keywords=args.exclude_keywords,
-        resolution=args.resolution,
-        quality=args.quality,
-        dry_run=args.dry_run,
-        delete_src_file=args.delete_src_file,
-        overwrite=args.overwrite,
-    )
-
-    if count_converted == 0:
-        print("Skipping archive creation because no files were converted") 
-    elif args.skip_archive:
-        print("Skipping archive creation because --skip-archive was specified") 
-    else:
-        make_archive(src_path=args.archive_src, dst_path=args.archive_dst)
+        if count_converted == 0:
+            print("Skipping archive creation because no files were converted")
+        elif args.skip_archive:
+            print("Skipping archive creation because --skip-archive was specified")
+        else:
+            make_archive(src_path=args.archive_src, dst_path=args.archive_dst, quiet=args.quiet)
+    finally:
+        if args.quiet:
+            logger.setLevel(original_level)
 
 
 if __name__ == "__main__":

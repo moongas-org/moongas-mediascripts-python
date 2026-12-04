@@ -54,7 +54,7 @@ def responses() -> dict[str, dict[str, object]]:
     release: dict[str, object] = {
         "status": "Official", "artist-credit": CREDIT, "release-group": group,
     }
-    releases = [
+    releases: list[dict[str, object]] = [
         {**release, "release-group": {**group, "secondary-types": ["Compilation"]}},
         {**release, "status": "Bootleg"},
         release,

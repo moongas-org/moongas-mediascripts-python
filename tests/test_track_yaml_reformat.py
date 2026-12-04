@@ -2,7 +2,9 @@ import logging
 import os
 import shlex
 import sys
+from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import Protocol, cast
 
 import pytest
 from ruamel.yaml.nodes import MappingNode, Node, SequenceNode
@@ -11,20 +13,64 @@ from mediascripts.common.yaml import create_yaml
 from mediascripts.track.track_yaml.track_yaml_reformat import main, reformat_track_yaml
 
 
+class YamlHandler(Protocol):
+    def load(self, stream: str) -> object: ...
+    def compose(self, stream: str) -> Node | None: ...
+
+
+class CollectionNode(Protocol):
+    flow_style: bool | None
+
+
+class SequenceNodeValue(Protocol):
+    value: list[Node]
+
+
+class MappingNodeValue(Protocol):
+    value: list[tuple[Node, Node]]
+
+
+def yaml_handler() -> YamlHandler:
+    return cast(YamlHandler, create_yaml())
+
+
+def compose_yaml(stream: str) -> Node:
+    node = yaml_handler().compose(stream)
+    if node is None:
+        raise AssertionError("Expected a YAML node")
+    return node
+
+
+def as_mapping(value: object) -> Mapping[str, object]:
+    if not isinstance(value, Mapping) or not all(
+        isinstance(key, str) for key in cast(Mapping[object, object], value)
+    ):
+        raise AssertionError(f"Expected a string-keyed YAML mapping, got {value!r}")
+    return cast(Mapping[str, object], value)
+
+
+def as_sequence(value: object) -> Sequence[object]:
+    if not isinstance(value, Sequence) or isinstance(value, (str, bytes)):
+        raise AssertionError(f"Expected a YAML sequence, got {value!r}")
+    return cast(Sequence[object], value)
+
+
 def assert_block_collections(node: Node, seen: set[int] | None = None) -> None:
     seen = set() if seen is None else seen
     if id(node) in seen:
         return
     seen.add(id(node))
     if isinstance(node, SequenceNode):
-        if node.value:
-            assert not node.flow_style
-        for child in node.value:
+        sequence = cast(SequenceNodeValue, node)
+        if sequence.value:
+            assert not cast(CollectionNode, node).flow_style
+        for child in sequence.value:
             assert_block_collections(child, seen)
     elif isinstance(node, MappingNode):
-        if node.value:
-            assert not node.flow_style
-        for key, value in node.value:
+        mapping = cast(MappingNodeValue, node)
+        if mapping.value:
+            assert not cast(CollectionNode, node).flow_style
+        for key, value in mapping.value:
             assert_block_collections(key, seen)
             assert_block_collections(value, seen)
 
@@ -53,10 +99,9 @@ alias: *shared
     assert "# Header" in result and "# track" in result
     assert '"Song"' in result and "'One'" in result
     assert "empty: []" in result and "tags: {}" in result
-    yaml = create_yaml()
-    parsed = yaml.load(result)
+    parsed = as_mapping(yaml_handler().load(result))
     assert parsed["shared"] is parsed["alias"]
-    assert_block_collections(yaml.compose(result))
+    assert_block_collections(compose_yaml(result))
     assert path.stat().st_mode & 0o777 == 0o640
     assert not reformat_track_yaml(path)
     assert path.read_text(encoding="utf-8") == result
@@ -157,11 +202,14 @@ def test_missing_acoustid_recordings_are_repaired(
         assert not backup.exists()
     else:
         content = path.read_text(encoding="utf-8")
-        results = create_yaml().load(content)[media_key][0][acoustid_key]["results"]
+        document = as_mapping(yaml_handler().load(content))
+        media_files = as_sequence(document[media_key])
+        acoustid = as_mapping(as_mapping(media_files[0])[acoustid_key])
+        results = as_sequence(acoustid["results"])
         assert results[0] == {
             "id": "ce5c6d17-e019-4f29-a57d-baf821410c44", "score": 0.99709123, "recordings": [],
         }
-        assert results[1]["recordings"] == [{"id": "recording-id"}]
+        assert as_mapping(results[1])["recordings"] == [{"id": "recording-id"}]
         assert "# Header" in content and "# keep" in content and '"BIG 5"' in content
         assert backup.read_text(encoding="utf-8") == original
         assert not reformat_track_yaml(path)
@@ -180,9 +228,14 @@ def test_existing_acoustid_recordings_are_not_replaced(tmp_path: Path, recording
 
     reformat_track_yaml(path)
 
-    document = create_yaml().load(path.read_text(encoding="utf-8"))
-    assert document["mediaFileData"][0]["acoustidData"]["results"][0]["recordings"] == create_yaml().load(recordings)
-    assert document["trackIdData"]["acoustidData"]["results"] == [{"id": "unrelated"}]
+    document = as_mapping(yaml_handler().load(path.read_text(encoding="utf-8")))
+    media_files = as_sequence(document["mediaFileData"])
+    acoustid = as_mapping(as_mapping(media_files[0])["acoustidData"])
+    results = as_sequence(acoustid["results"])
+    assert as_mapping(results[0])["recordings"] == yaml_handler().load(recordings)
+    track_data = as_mapping(document["trackIdData"])
+    track_acoustid = as_mapping(track_data["acoustidData"])
+    assert track_acoustid["results"] == [{"id": "unrelated"}]
 
 
 def test_acoustid_repair_preserves_aliases(tmp_path: Path) -> None:
@@ -196,9 +249,12 @@ def test_acoustid_repair_preserves_aliases(tmp_path: Path) -> None:
 
     assert reformat_track_yaml(path)
 
-    results = create_yaml().load(path.read_text(encoding="utf-8"))["mediaFileData"][0]["acoustidData"]["results"]
+    document = as_mapping(yaml_handler().load(path.read_text(encoding="utf-8")))
+    media_files = as_sequence(document["mediaFileData"])
+    acoustid = as_mapping(as_mapping(media_files[0])["acoustidData"])
+    results = as_sequence(acoustid["results"])
     assert results[0] is results[1]
-    assert results[0]["recordings"] == []
+    assert as_mapping(results[0])["recordings"] == []
 
 
 def test_count_includes_acoustid_only_repairs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -243,7 +299,7 @@ def test_merge_keys_are_preserved(tmp_path: Path) -> None:
     assert reformat_track_yaml(path)
     result = path.read_text(encoding="utf-8")
     assert "<<: *defaults" in result
-    assert_block_collections(create_yaml().compose(result))
+    assert_block_collections(compose_yaml(result))
 
 
 def test_flow_mapping_keys_and_sets_are_reformatted(tmp_path: Path) -> None:
@@ -251,7 +307,7 @@ def test_flow_mapping_keys_and_sets_are_reformatted(tmp_path: Path) -> None:
     path.write_text("? [one, two]\n: !!set {first: null, second: null}\n", encoding="utf-8")
 
     assert reformat_track_yaml(path)
-    assert_block_collections(create_yaml().compose(path.read_text(encoding="utf-8")))
+    assert_block_collections(compose_yaml(path.read_text(encoding="utf-8")))
 
 
 def test_directory_cli_excludes_metadata_and_continues_after_error(
@@ -268,7 +324,7 @@ def test_directory_cli_excludes_metadata_and_continues_after_error(
     with caplog.at_level(logging.INFO):
         assert main() == 1
     assert "title: Song" in good.read_text(encoding="utf-8")
-    assert_block_collections(create_yaml().compose(good.read_text(encoding="utf-8")))
+    assert_block_collections(compose_yaml(good.read_text(encoding="utf-8")))
     assert artist.read_text(encoding="utf-8") == "artistData: {name: Artist}\n"
     assert "Could not reformat" in caplog.text and str(bad) in caplog.text
     assert "Updated " not in caplog.text
@@ -334,7 +390,7 @@ def test_symlink_file_preserved(tmp_path: Path) -> None:
 
     assert reformat_track_yaml(link)
     assert link.is_symlink()
-    assert_block_collections(create_yaml().compose(target.read_text(encoding="utf-8")))
+    assert_block_collections(compose_yaml(target.read_text(encoding="utf-8")))
 
 
 def test_default_collection_scans_album_directories_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -348,5 +404,5 @@ def test_default_collection_scans_album_directories_only(tmp_path: Path, monkeyp
     monkeypatch.setattr(sys, "argv", ["track-yaml-reformat"])
 
     assert main() == 0
-    assert_block_collections(create_yaml().compose(track.read_text(encoding="utf-8")))
+    assert_block_collections(compose_yaml(track.read_text(encoding="utf-8")))
     assert outside.read_text(encoding="utf-8") == "x: [one, two]\n"

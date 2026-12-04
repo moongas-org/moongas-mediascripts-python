@@ -1,6 +1,7 @@
 import os
 import subprocess
 import sys
+from importlib.metadata import EntryPoint
 from pathlib import Path
 
 import pytest
@@ -9,6 +10,10 @@ from mediascripts import main as scripts_main
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def no_entry_points(**_kwargs: object) -> list[EntryPoint]:
+    return []
 
 
 def test_remove_script_symlinks_only_removes_unprotected_file_links(tmp_path: Path) -> None:
@@ -113,7 +118,7 @@ def test_create_script_symlinks_ignores_stale_installed_scripts(
     destination = tmp_path / "collection"
     destination.mkdir()
     monkeypatch.setattr(scripts_main, "__file__", str(package_dir / "main.py"))
-    monkeypatch.setattr(scripts_main.importlib.metadata, "entry_points", lambda **_: [])
+    monkeypatch.setattr(scripts_main.importlib.metadata, "entry_points", no_entry_points)
 
     scripts_main.create_script_symlinks(destination)
 
@@ -129,6 +134,6 @@ def test_create_script_symlinks_reports_missing_manifest_entry(
     shell_dir.mkdir(parents=True)
     (shell_dir / "scripts.txt").write_text("missing.sh\n", encoding="utf-8")
     monkeypatch.setattr(scripts_main, "__file__", str(package_dir / "main.py"))
-    monkeypatch.setattr(scripts_main.importlib.metadata, "entry_points", lambda **_: [])
+    monkeypatch.setattr(scripts_main.importlib.metadata, "entry_points", no_entry_points)
     with pytest.raises(FileNotFoundError, match="missing.sh"):
         scripts_main.create_script_symlinks(tmp_path)

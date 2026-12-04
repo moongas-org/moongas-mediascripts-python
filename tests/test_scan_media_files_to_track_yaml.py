@@ -41,7 +41,10 @@ def fake_audio(tags: dict[str, list[str]] | None = None, duration: float = 123.5
 
 
 def mock_audio_file(monkeypatch: pytest.MonkeyPatch, audio: Mock) -> None:
-    monkeypatch.setattr(scan.mutagen, "File", lambda path, easy: audio)
+    def read_audio(path: Path, easy: bool) -> Mock:
+        return audio
+
+    monkeypatch.setattr(scan.mutagen, "File", read_audio)
 
 
 def test_scan_creates_single_media_file_entry_and_populates_metadata(
@@ -117,7 +120,10 @@ def test_scan_updates_first_matching_basename_media_file(
     first_media = track_yaml.with_suffix(".flac")
     first_media.write_bytes(b"first")
     audio = fake_audio()
-    monkeypatch.setattr(scan.mutagen, "File", lambda path, easy: audio if path == first_media else None)
+    def read_audio(path: Path, easy: bool) -> Mock | None:
+        return audio if path == first_media else None
+
+    monkeypatch.setattr(scan.mutagen, "File", read_audio)
 
     assert scan.process_track_yaml(track_yaml)
 
@@ -181,9 +187,10 @@ def test_count_zero_does_not_process_files(
         "argv",
         ["scan-media-files-to-track-yaml", "--dir", str(track_yaml.parents[2]), "--count", "0"],
     )
-    monkeypatch.setattr(
-        scan, "process_track_yaml", lambda *args, **kwargs: pytest.fail("Unexpected processing")
-    )
+    def unexpected_processing(*_args: object, **_kwargs: object) -> bool:
+        pytest.fail("Unexpected processing")
+
+    monkeypatch.setattr(scan, "process_track_yaml", unexpected_processing)
     assert scan.main() == 0
 
 

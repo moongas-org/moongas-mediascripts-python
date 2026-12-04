@@ -1,10 +1,20 @@
 from io import StringIO
 from pathlib import Path
+from typing import Protocol, TextIO, cast
 
 import pytest
 from yaml import safe_load
 
 from mediascripts.track.track_yaml import track_yaml_common as common
+
+
+class YamlHandler(Protocol):
+    def dump(self, data: object, stream: TextIO) -> None: ...
+    def load(self, stream: str | TextIO) -> object: ...
+
+
+def yaml_handler(typ: str = "rt") -> YamlHandler:
+    return cast(YamlHandler, common.track_yaml(typ=typ))
 
 
 @pytest.mark.parametrize("relative", [False, True])
@@ -31,11 +41,11 @@ def test_collection_path_rejects_sibling_with_matching_prefix(
 
 @pytest.mark.parametrize("value", sorted(common.BOOLEAN_LIKE_STRINGS))
 def test_track_yaml_quotes_boolean_like_strings_for_yaml_11_consumers(value: str) -> None:
-    yaml = common.track_yaml()
-    document = {"trackData": {"title": value}}
+    handler = yaml_handler()
+    document: dict[str, dict[str, str]] = {"trackData": {"title": value}}
 
     stream = StringIO()
-    yaml.dump(document, stream)
+    handler.dump(document, stream)
 
     content = stream.getvalue()
     assert f'title: "{value}"' in content
@@ -43,11 +53,11 @@ def test_track_yaml_quotes_boolean_like_strings_for_yaml_11_consumers(value: str
 
 
 def test_track_yaml_round_trip_preserves_quoted_boolean_like_string() -> None:
-    yaml = common.track_yaml()
-    document = yaml.load('trackData:\n  title: "true"\n')
+    handler = yaml_handler()
+    document = handler.load('trackData:\n  title: "true"\n')
 
     stream = StringIO()
-    yaml.dump(document, stream)
+    handler.dump(document, stream)
 
     assert 'title: "true"' in stream.getvalue()
 
@@ -58,10 +68,10 @@ def test_track_yaml_round_trip_preserves_quoted_boolean_like_string() -> None:
     "&Artist", "!Title", "A \"quote\": B", "C:\\Music\\Track", "Line one\nLine two",
 ])
 def test_track_yaml_preserves_yaml_punctuation(typ: str, value: str) -> None:
-    document = {"trackData": {"title": value, "year": 1968}}
+    document: dict[str, dict[str, str | int]] = {"trackData": {"title": value, "year": 1968}}
     stream = StringIO()
 
-    common.track_yaml(typ=typ).dump(document, stream)
+    yaml_handler(typ=typ).dump(document, stream)
 
     assert safe_load(stream.getvalue()) == document
 

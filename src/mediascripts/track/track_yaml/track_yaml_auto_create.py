@@ -28,9 +28,17 @@ from openai import APIError, APIStatusError, OpenAI
 from openai.types.chat import ChatCompletionMessageParam
 from yaml import YAMLError
 
-from mediascripts.acoustid.musicbrainz import USER_AGENT, is_recording_id
+from mediascripts.acoustid.fill_acoustid_results_with_musicbrainz_recordings import (
+    USER_AGENT,
+    is_recording_id,
+)
 from mediascripts.common.cli.parse_boolean import parse_boolean
-from mediascripts.common.files import album_directory, directory_name_key, existing_directory, path_component
+from mediascripts.common.files import (
+    album_directory,
+    directory_name_key,
+    existing_directory,
+    path_component,
+)
 from mediascripts.common.musicbrainz import (
     MAX_ATTEMPTS,
     MAX_RETRY_DELAY,
@@ -40,8 +48,16 @@ from mediascripts.common.musicbrainz import (
 )
 from mediascripts.common.openai.client import MODEL_NAME, get_client
 from mediascripts.lyrics.lyrics_common import MEDIA_EXTENSIONS
-from mediascripts.mediafile.auto_tag_media_file import load_media, read_track_values, text_values, unescape_name
-from mediascripts.track.track_yaml.infer_genre import filter_valid_genres, infer_artist_genre
+from mediascripts.mediafile.auto_tag_media_file import (
+    load_media,
+    read_track_values,
+    text_values,
+    unescape_name,
+)
+from mediascripts.track.track_yaml.infer_genre import (
+    filter_valid_genres,
+    infer_artist_genre,
+)
 from mediascripts.track.track_yaml.track_yaml_auto_populate import (
     YAML_ERRORS,
 )
@@ -91,7 +107,10 @@ If no convincing match exists, return ONLY error: <reason>. If genre is unknown,
 """
 
 infer_genre_from_neighbors = partial(
-    infer_artist_genre, read_track_values=read_track_values, load_media=load_media, text_values=text_values,
+    infer_artist_genre,
+    read_track_values=read_track_values,
+    load_media=load_media,
+    text_values=text_values,
 )
 
 
@@ -118,15 +137,28 @@ def request_url_metadata(text: str) -> tuple[str | None, str]:
     parsed = urlsplit(text.strip())
     if "://" not in text and not parsed.netloc:
         return None, ""
-    if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password:
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.hostname
+        or parsed.username
+        or parsed.password
+    ):
         raise ValueError("Unsupported request URL")
     host = parsed.hostname.lower()
     query = parse_qs(parsed.query)
-    if host in {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be"}:
+    if host in {
+        "youtube.com",
+        "www.youtube.com",
+        "m.youtube.com",
+        "music.youtube.com",
+        "youtu.be",
+    }:
         if parsed.path == "/playlist":
             ids = query.get("list", [])
             if len(ids) != 1 or not re.fullmatch(r"[A-Za-z0-9_-]+", ids[0]):
-                raise ValueError("YouTube playlist URL must contain one valid playlist ID")
+                raise ValueError(
+                    "YouTube playlist URL must contain one valid playlist ID"
+                )
             url = "https://www.youtube.com/playlist?" + urlencode({"list": ids[0]})
             request = Request(url, headers={"User-Agent": USER_AGENT})
             with urlopen(request, timeout=30) as response:
@@ -138,13 +170,15 @@ def request_url_metadata(text: str) -> tuple[str | None, str]:
             index = html.find(marker)
             if index < 0:
                 raise ValueError("YouTube playlist metadata unavailable")
-            metadata, _ = json.JSONDecoder().raw_decode(html[index + len(marker):].lstrip())
+            metadata, _ = json.JSONDecoder().raw_decode(
+                html[index + len(marker) :].lstrip()
+            )
             if not is_mapping(metadata):
                 raise ValueError("Invalid YouTube playlist metadata")
             titles: list[str] = []
             marker = '"playlistVideoRenderer":'
             for match in list(re.finditer(re.escape(marker), html))[:30]:
-                video, _ = json.JSONDecoder().raw_decode(html[match.end():].lstrip())
+                video, _ = json.JSONDecoder().raw_decode(html[match.end() :].lstrip())
                 if not is_mapping(video) or not is_mapping(video.get("title")):
                     continue
                 title = video["title"]
@@ -164,25 +198,40 @@ def request_url_metadata(text: str) -> tuple[str | None, str]:
             video_id = ids[0] if len(ids) == 1 else ""
         else:
             parts = parsed.path.strip("/").split("/")
-            video_id = parts[1] if len(parts) == 2 and parts[0] in {"shorts", "embed", "live"} else ""
+            video_id = (
+                parts[1]
+                if len(parts) == 2 and parts[0] in {"shorts", "embed", "live"}
+                else ""
+            )
         if not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
             raise ValueError("YouTube URL must identify a single video")
         canonical = f"https://www.youtube.com/watch?v={video_id}"
-        url = "https://www.youtube.com/oembed?" + urlencode({"url": canonical, "format": "json"})
-        with urlopen(Request(url, headers={"User-Agent": USER_AGENT}), timeout=30) as response:
+        url = "https://www.youtube.com/oembed?" + urlencode(
+            {"url": canonical, "format": "json"}
+        )
+        with urlopen(
+            Request(url, headers={"User-Agent": USER_AGENT}), timeout=30
+        ) as response:
             metadata = json.load(response)
         if not is_mapping(metadata):
             raise ValueError("Invalid YouTube video metadata")
-        return "track", f"YouTube video title: {text_field(metadata, 'title')}; channel: {text_field(metadata, 'author_name')}"
+        return (
+            "track",
+            f"YouTube video title: {text_field(metadata, 'title')}; channel: {text_field(metadata, 'author_name')}",
+        )
     if host in {"shazam.com", "www.shazam.com"}:
         path = unquote(parsed.path)
         match = re.search(r"(?:^|/)(?:song|track)/(\d+)(?:/|$)", path)
         if match is None:
             raise ValueError("Shazam URL must identify a song")
-        if any(part in {".", ".."} for part in path.split("/")) or any(ord(char) < 32 for char in path):
+        if any(part in {".", ".."} for part in path.split("/")) or any(
+            ord(char) < 32 for char in path
+        ):
             raise ValueError("Invalid Shazam song path")
         url = "https://www.shazam.com" + quote(path, safe="/-._~")
-        with urlopen(Request(url, headers={"User-Agent": USER_AGENT}), timeout=30) as response:
+        with urlopen(
+            Request(url, headers={"User-Agent": USER_AGENT}), timeout=30
+        ) as response:
             page = response.read(10_000_001)
         if len(page) > 10_000_000:
             raise ValueError("Shazam metadata exceeds size limit")
@@ -227,7 +276,11 @@ def ask_model(client: OpenAI, system: str, prompt: str) -> dict[str, object]:
     retried = False
     while True:
         started = time.perf_counter()
-        logger.info("Sending LLM request: model=%s, input characters=%d", MODEL_NAME, len(prompt))
+        logger.info(
+            "Sending LLM request: model=%s, input characters=%d",
+            MODEL_NAME,
+            len(prompt),
+        )
         response = client.chat.completions.create(
             model=MODEL_NAME,
             messages=messages,
@@ -239,7 +292,11 @@ def ask_model(client: OpenAI, system: str, prompt: str) -> dict[str, object]:
         raw_content = response.choices[0].message.content
         logger.debug("LLM response content:\n%s", raw_content)
         content = raw_content.strip()
-        fenced = re.fullmatch(r"```(?:yaml|yml)?[ \t]*\r?\n(.*?)\r?\n```", content, re.DOTALL | re.IGNORECASE)
+        fenced = re.fullmatch(
+            r"```(?:yaml|yml)?[ \t]*\r?\n(.*?)\r?\n```",
+            content,
+            re.DOTALL | re.IGNORECASE,
+        )
         if fenced is not None:
             logger.info("Removing enclosing YAML markdown fence from model response")
             content = fenced.group(1)
@@ -270,29 +327,43 @@ def ask_model(client: OpenAI, system: str, prompt: str) -> dict[str, object]:
 
 
 def search_candidates(
-    catalogue: MusicBrainz, entity: str, artist: str, title: str, *, title_terms: list[str] | None = None,
-    without_artist: bool = False, year: int | None = None,
+    catalogue: MusicBrainz,
+    entity: str,
+    artist: str,
+    title: str,
+    *,
+    title_terms: list[str] | None = None,
+    without_artist: bool = False,
+    year: int | None = None,
 ) -> list[dict[str, object]]:
     clauses = [] if without_artist else [f"artist:{lucene_phrase(artist)}"]
-    clauses.extend(f"{entity}:{lucene_phrase(term)}" for term in (title_terms or [title]))
+    clauses.extend(
+        f"{entity}:{lucene_phrase(term)}" for term in (title_terms or [title])
+    )
     if year is not None:
         clauses.append(f"date:[{year} TO {year}-12-31]")
     query = " AND ".join(clauses)
-    logger.info("MusicBrainz search: %s; artist filter %s; year=%s; no fuzzy terms",
-                "key title tokens" if title_terms else "full quoted title",
-                "removed" if without_artist else "retained", year if year is not None else "unspecified")
+    logger.info(
+        "MusicBrainz search: %s; artist filter %s; year=%s; no fuzzy terms",
+        "key title tokens" if title_terms else "full quoted title",
+        "removed" if without_artist else "retained",
+        year if year is not None else "unspecified",
+    )
     result = catalogue.get(entity, query=query, limit="10")
     if "error" in result:
         raise ValueError(f"MusicBrainz search error: {result['error']}")
     candidates = mapping_list(result.get(f"{entity}s"), f"MusicBrainz {entity}s")
-    logger.info("MusicBrainz search returned %d %s candidate(s)", len(candidates), entity)
+    logger.info(
+        "MusicBrainz search returned %d %s candidate(s)", len(candidates), entity
+    )
     if not candidates:
         raise NoCatalogueMatch(f"No MusicBrainz matches for {artist} - {title}")
     return candidates
 
 
 def selection_options(
-    candidates: list[dict[str, object]], kind: str,
+    candidates: list[dict[str, object]],
+    kind: str,
 ) -> tuple[list[dict[str, object]], list[tuple[str | None, str]]]:
     """Present numbered recording/release pairs without asking the model to copy IDs."""
     options: list[dict[str, object]] = []
@@ -301,23 +372,51 @@ def selection_options(
         recording_id = text_field(candidate, "id") if kind == "track" else None
         if recording_id is not None and not is_recording_id(recording_id):
             raise ValueError("MusicBrainz recording ID has an invalid shape")
-        releases = mapping_list(candidate.get("releases"), "recording releases") if kind == "track" else [candidate]
+        releases = (
+            mapping_list(candidate.get("releases"), "recording releases")
+            if kind == "track"
+            else [candidate]
+        )
         for release in releases:
             release_id = text_field(release, "id")
             if not is_recording_id(release_id):
                 raise ValueError("MusicBrainz release ID has an invalid shape")
             recording_details = {
-                key: value for key, value in candidate.items()
-                if key in {"title", "length", "disambiguation", "artist-credit", "first-release-date", "score"}
+                key: value
+                for key, value in candidate.items()
+                if key
+                in {
+                    "title",
+                    "length",
+                    "disambiguation",
+                    "artist-credit",
+                    "first-release-date",
+                    "score",
+                }
             }
             release_details = {
-                key: value for key, value in release.items()
-                if key in {"title", "date", "country", "status", "disambiguation", "artist-credit", "release-group"}
+                key: value
+                for key, value in release.items()
+                if key
+                in {
+                    "title",
+                    "date",
+                    "country",
+                    "status",
+                    "disambiguation",
+                    "artist-credit",
+                    "release-group",
+                }
             }
+
             # Artist credits and release groups can contain nested MusicBrainz IDs.
             def without_ids(value: object) -> object:
                 if is_mapping(value):
-                    return {key: without_ids(child) for key, child in value.items() if key != "id"}
+                    return {
+                        key: without_ids(child)
+                        for key, child in value.items()
+                        if key != "id"
+                    }
                 if is_list(value):
                     return [without_ids(child) for child in value]
                 return value
@@ -331,12 +430,17 @@ def selection_options(
             options.append(option)
             identifiers.append((recording_id, release_id))
     if not options:
-        raise ValueError("MusicBrainz search results contain no recording/release options")
+        raise ValueError(
+            "MusicBrainz search results contain no recording/release options"
+        )
     return options, identifiers
 
 
 def select_catalogue_option(
-    client: OpenAI, prompt: str, identifiers: list[tuple[str | None, str]], kind: str,
+    client: OpenAI,
+    prompt: str,
+    identifiers: list[tuple[str | None, str]],
+    kind: str,
 ) -> tuple[str | None, str, str]:
     for attempt in range(1, MAX_SELECTION_ATTEMPTS + 1):
         selection = ask_model(client, SELECTION_PROMPT, prompt)
@@ -355,44 +459,67 @@ def select_catalogue_option(
         else:
             # Accept older model responses only when both IDs identify a supplied pair.
             release_id = text_field(selection, "releaseId")
-            recording_id = text_field(selection, "recordingId") if kind == "track" else None
+            recording_id = (
+                text_field(selection, "recordingId") if kind == "track" else None
+            )
             if (recording_id, release_id) in identifiers:
                 return recording_id, release_id, genre
-            if kind == "track" and not any(recording_id == record for record, _ in identifiers):
+            if kind == "track" and not any(
+                recording_id == record for record, _ in identifiers
+            ):
                 reason = f"Model selected a recording absent from search results: {recording_id!r}"
             else:
                 reason = f"Model selected a release absent from matching search results: {release_id!r}"
         if attempt == MAX_SELECTION_ATTEMPTS:
             raise ValueError(f"{reason} (after {attempt} selection attempts)")
-        logger.warning("%s; retrying selection (%d/%d)", reason, attempt + 1, MAX_SELECTION_ATTEMPTS)
+        logger.warning(
+            "%s; retrying selection (%d/%d)",
+            reason,
+            attempt + 1,
+            MAX_SELECTION_ATTEMPTS,
+        )
         prompt += f"\nPrevious selection was invalid: {reason}. Select a valid option number or return error."
     raise RuntimeError("Selection retry loop exhausted unexpectedly")
 
 
 def resolve_request(
-    text: str, client: OpenAI, catalogue: MusicBrainz,
+    text: str,
+    client: OpenAI,
+    catalogue: MusicBrainz,
 ) -> tuple[dict[str, object], str | None, str]:
     logger.info("Interpreting request with LLM")
     url_kind, metadata = request_url_metadata(text)
-    intent = ask_model(client, INTENT_PROMPT, f"{text}\n\n{metadata}" if metadata else text)
+    intent = ask_model(
+        client, INTENT_PROMPT, f"{text}\n\n{metadata}" if metadata else text
+    )
     interpreted_kind = text_field(intent, "kind")
     if interpreted_kind not in {"track", "album", "artist"}:
         raise ValueError("Request kind must be track, album or artist")
-    kind = url_kind or ("album" if re.search(r"\balbum\b", text, re.IGNORECASE) else
-                        "artist" if interpreted_kind == "artist" else "track")
+    kind = url_kind or (
+        "album"
+        if re.search(r"\balbum\b", text, re.IGNORECASE)
+        else "artist" if interpreted_kind == "artist" else "track"
+    )
     artist = text_field(intent, "artist")
     if kind == "artist":
-        artist_result = catalogue.get("artist", query=f"artist:{lucene_phrase(artist)}", limit="10")
+        artist_result = catalogue.get(
+            "artist", query=f"artist:{lucene_phrase(artist)}", limit="10"
+        )
         artists = mapping_list(artist_result.get("artists"), "MusicBrainz artists")
         if not artists:
             raise ValueError(f"No MusicBrainz artist matches for {artist!r}")
         selected = ask_model(
-            client, ARTIST_SELECTION_PROMPT,
+            client,
+            ARTIST_SELECTION_PROMPT,
             f"Artist: {artist}\nSearch results:\n{json.dumps(artists, ensure_ascii=False)}",
         )
         artist_id = text_field(selected, "artistId")
-        if not is_recording_id(artist_id) or not any(item.get("id") == artist_id for item in artists):
-            raise ValueError("Model selected an artist absent from MusicBrainz search results")
+        if not is_recording_id(artist_id) or not any(
+            item.get("id") == artist_id for item in artists
+        ):
+            raise ValueError(
+                "Model selected an artist absent from MusicBrainz search results"
+            )
         request = Request(
             f"https://api.listenbrainz.org/1/popularity/top-recordings-for-artist/{artist_id}",
             headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
@@ -403,19 +530,28 @@ def resolve_request(
         if not recordings:
             raise ValueError(f"No ListenBrainz popularity data for {artist!r}")
         for item in recordings:
-            if type(item.get("total_listen_count")) is not int or cast(int, item["total_listen_count"]) < 0:
+            if (
+                type(item.get("total_listen_count")) is not int
+                or cast(int, item["total_listen_count"]) < 0
+            ):
                 raise ValueError("ListenBrainz recording has an invalid listen count")
         top = max(recordings, key=lambda item: cast(int, item["total_listen_count"]))
         recording_id = text_field(top, "recording_mbid")
         if not is_recording_id(recording_id):
             raise ValueError("ListenBrainz recording ID has an invalid shape")
-        recording = catalogue.get(f"recording/{recording_id}", inc="releases+artist-credits")
+        recording = catalogue.get(
+            f"recording/{recording_id}", inc="releases+artist-credits"
+        )
         if recording.get("id") != recording_id:
             raise ValueError("MusicBrainz returned a different recording ID")
         title = text_field(recording, "title")
         candidates = [recording]
         kind = "track"
-        logger.info("Selected most-listened recording: %s (%s listens)", recording_id, top["total_listen_count"])
+        logger.info(
+            "Selected most-listened recording: %s (%s listens)",
+            recording_id,
+            top["total_listen_count"],
+        )
     else:
         title = text_field(intent, "title")
         entity = "recording" if kind == "track" else "release"
@@ -425,37 +561,65 @@ def resolve_request(
             if kind != "track":
                 raise
             # Do not mistake a year in the track title itself for a release year.
-            request_without_title = re.sub(re.escape(title), "", text, flags=re.IGNORECASE)
+            request_without_title = re.sub(
+                re.escape(title), "", text, flags=re.IGNORECASE
+            )
             years: set[str] = (
-                set(re.findall(r"(?<!\d)(?:18|19|20)\d{2}(?!\d)", request_without_title)) if not url_kind else set()
+                set(
+                    re.findall(r"(?<!\d)(?:18|19|20)\d{2}(?!\d)", request_without_title)
+                )
+                if not url_kind
+                else set()
             )
             year = int(years.pop()) if len(years) == 1 else None
-            logger.info("No artist-filtered recording matches; retrying without artist filter")
+            logger.info(
+                "No artist-filtered recording matches; retrying without artist filter"
+            )
             try:
-                candidates = search_candidates(catalogue, entity, artist, title, without_artist=True, year=year)
+                candidates = search_candidates(
+                    catalogue, entity, artist, title, without_artist=True, year=year
+                )
             except NoCatalogueMatch:
                 if year is None:
                     raise
-                logger.info("No recordings found for requested year; retrying by title alone")
-                candidates = search_candidates(catalogue, entity, artist, title, without_artist=True)
+                logger.info(
+                    "No recordings found for requested year; retrying by title alone"
+                )
+                candidates = search_candidates(
+                    catalogue, entity, artist, title, without_artist=True
+                )
     intent["kind"], intent["artist"], intent["title"] = kind, artist, title
-    logger.info("Interpreted request: kind=%s, artist=%r, title=%r", kind, artist, title)
-    logger.info("Selecting matching release%s with LLM", " and recording" if kind == "track" else "")
+    logger.info(
+        "Interpreted request: kind=%s, artist=%r, title=%r", kind, artist, title
+    )
+    logger.info(
+        "Selecting matching release%s with LLM",
+        " and recording" if kind == "track" else "",
+    )
     options, identifiers = selection_options(candidates, kind)
     recording_id, release_id, genre = select_catalogue_option(
         client,
         f"Original request: {text}\nURL metadata: {metadata}\nInterpreted request:\n{json.dumps(intent)}\n"
         f"Numbered options:\n{json.dumps(options, ensure_ascii=False)}",
-        identifiers, kind,
+        identifiers,
+        kind,
     )
     logger.info(
         "Validated selection: releaseId=%s, recordingId=%s, genre=%r",
-        release_id, recording_id or "(entire album)", genre,
+        release_id,
+        recording_id or "(entire album)",
+        genre,
     )
-    release = catalogue.get(f"release/{release_id}", inc="recordings+artist-credits+release-groups")
+    release = catalogue.get(
+        f"release/{release_id}", inc="recordings+artist-credits+release-groups"
+    )
     if release.get("id") != release_id:
         raise ValueError("MusicBrainz returned a different release ID")
-    logger.info("Retrieved selected release: title=%r, date=%r", release.get("title"), release.get("date"))
+    logger.info(
+        "Retrieved selected release: title=%r, date=%r",
+        release.get("title"),
+        release.get("date"),
+    )
     return release, recording_id, genre
 
 
@@ -495,7 +659,10 @@ def year_from_date(value: object) -> int | None:
 
 
 def existing_album_without_year(
-    destination: Path, roots: list[Path] | None, artist: str, album: str,
+    destination: Path,
+    roots: list[Path] | None,
+    artist: str,
+    album: str,
 ) -> Path | None:
     expected = {directory_name_key(album), directory_name_key(path_component(album))}
     matches: list[Path] = []
@@ -511,7 +678,9 @@ def existing_album_without_year(
             if directory_name_key(title) in expected:
                 matches.append(candidate)
     if len(matches) > 1:
-        raise ValueError(f"Ambiguous existing album directories for {album!r}: {', '.join(map(str, matches))}")
+        raise ValueError(
+            f"Ambiguous existing album directories for {album!r}: {', '.join(map(str, matches))}"
+        )
     return matches[0] if matches else None
 
 
@@ -523,7 +692,9 @@ def local_album_year(album: Path) -> int | None:
     if is_mapping(released) and released.get("y") not in (None, "", 0):
         year = year_from_date(released.get("y"))
         if year is None:
-            logger.warning("[%s] Ignoring invalid album YAML year %r", album, released.get("y"))
+            logger.warning(
+                "[%s] Ignoring invalid album YAML year %r", album, released.get("y")
+            )
         else:
             logger.info("[%s] Using year %d from album YAML", album, year)
             return year
@@ -570,25 +741,43 @@ def local_album_year(album: Path) -> int | None:
 
 
 def prepare_tracks(
-    release: Mapping[str, object], recording_id: str | None, destination: Path,
-    roots: list[Path] | None = None, *, album_dir: Path | None = None, album_year: int | None = None,
-    album_title: str | None = None, album_artist: str | None = None,
+    release: Mapping[str, object],
+    recording_id: str | None,
+    destination: Path,
+    roots: list[Path] | None = None,
+    *,
+    album_dir: Path | None = None,
+    album_year: int | None = None,
+    album_title: str | None = None,
+    album_artist: str | None = None,
 ) -> list[tuple[Path, dict[str, object]]]:
     album = album_title if album_title is not None else text_field(release, "title")
-    albumartist = album_artist if album_artist is not None else artist_credit(release.get("artist-credit"))
+    albumartist = (
+        album_artist
+        if album_artist is not None
+        else artist_credit(release.get("artist-credit"))
+    )
     year = album_year if album_year is not None else year_from_date(release.get("date"))
     if year is None:
         if album_dir is None:
-            album_dir = existing_album_without_year(destination, roots, albumartist, album)
+            album_dir = existing_album_without_year(
+                destination, roots, albumartist, album
+            )
         if album_dir is not None:
             year = local_album_year(album_dir)
         if year is None:
             group = release.get("release-group")
-            year = year_from_date(group.get("first-release-date")) if is_mapping(group) else None
+            year = (
+                year_from_date(group.get("first-release-date"))
+                if is_mapping(group)
+                else None
+            )
             if year is not None:
                 logger.info("Using release-group first-release year %d", year)
         if year is None:
-            raise ValueError(f"No album release year available for {albumartist} - {album}")
+            raise ValueError(
+                f"No album release year available for {albumartist} - {album}"
+            )
     if album_dir is None:
         album_dir = album_directory(destination, albumartist, album, year, roots)
         if album_year is None:
@@ -598,11 +787,21 @@ def prepare_tracks(
                     year = local_year
             else:
                 group = release.get("release-group")
-                first_year = year_from_date(group.get("first-release-date")) if is_mapping(group) else None
+                first_year = (
+                    year_from_date(group.get("first-release-date"))
+                    if is_mapping(group)
+                    else None
+                )
                 if first_year is not None and first_year < year:
-                    logger.info("Using earlier release-group year %d instead of release year %d", first_year, year)
+                    logger.info(
+                        "Using earlier release-group year %d instead of release year %d",
+                        first_year,
+                        year,
+                    )
                     year = first_year
-                    album_dir = album_directory(destination, albumartist, album, year, roots)
+                    album_dir = album_directory(
+                        destination, albumartist, album, year, roots
+                    )
                     if album_dir.is_dir():
                         local_year = local_album_year(album_dir)
                         if local_year is not None:
@@ -610,7 +809,11 @@ def prepare_tracks(
     media = mapping_list(release.get("media"), "release media")
     logger.info(
         "Building track YAML: albumartist=%r, album=%r, year=%d, discs=%d, directory=%s",
-        albumartist, album, year, len(media), album_dir,
+        albumartist,
+        album,
+        year,
+        len(media),
+        album_dir,
     )
     if not media:
         raise ValueError("Release has no media")
@@ -635,30 +838,50 @@ def prepare_tracks(
             position = entry.get("position")
             if type(position) is not int or position < 1:
                 raise ValueError("Track position must be a positive integer")
-            artist = artist_credit(entry.get("artist-credit", recording.get("artist-credit")))
-            number = f"{disc:02d}.{position:02d}" if len(media) > 1 else f"{position:02d}"
+            artist = artist_credit(
+                entry.get("artist-credit", recording.get("artist-credit"))
+            )
+            number = (
+                f"{disc:02d}.{position:02d}" if len(media) > 1 else f"{position:02d}"
+            )
             path = album_dir / f"{number} - {path_component(title)}.yml"
             if path in paths:
                 raise ValueError(f"Multiple tracks resolve to the same path: {path}")
             paths.add(path)
-            tracks.append((path, {
-                "title": title, "artist": artist, "albumartist": albumartist,
-                "album": album, "year": year,
-            }))
+            tracks.append(
+                (
+                    path,
+                    {
+                        "title": title,
+                        "artist": artist,
+                        "albumartist": albumartist,
+                        "album": album,
+                        "year": year,
+                    },
+                )
+            )
     if not tracks:
         raise ValueError("Selected recording is absent from the release tracklist")
     return tracks
 
 
-def format_tracks(prepared: list[tuple[Path, dict[str, object]]], genre: str) -> list[tuple[Path, str]]:
+def format_tracks(
+    prepared: list[tuple[Path, dict[str, object]]], genre: str
+) -> list[tuple[Path, str]]:
     valid_genres = filter_valid_genres([genre])
     if genre and not valid_genres:
-        logger.warning("Ignoring model genre %r: not in the mediascan Genre enum", genre)
+        logger.warning(
+            "Ignoring model genre %r: not in the mediascan Genre enum", genre
+        )
     tracks: list[tuple[Path, str]] = []
     for path, data in prepared:
-        track_genre = valid_genres[0] if valid_genres else infer_genre_from_neighbors(path)
+        track_genre = (
+            valid_genres[0] if valid_genres else infer_genre_from_neighbors(path)
+        )
         if track_genre is None:
-            raise ValueError(f"No valid genre for {path}: model genre was invalid or missing and no artist clues exist")
+            raise ValueError(
+                f"No valid genre for {path}: model genre was invalid or missing and no artist clues exist"
+            )
         content = dump_yaml({"trackData": {**data, "genre": track_genre}})
         validate_track_yaml_content(content)
         logger.debug("Validated proposed track YAML: %s\n%s", path, content)
@@ -668,7 +891,10 @@ def format_tracks(prepared: list[tuple[Path, dict[str, object]]], genre: str) ->
 
 
 def build_tracks(
-    release: Mapping[str, object], recording_id: str | None, genre: str, destination: Path,
+    release: Mapping[str, object],
+    recording_id: str | None,
+    genre: str,
+    destination: Path,
 ) -> list[tuple[Path, str]]:
     return format_tracks(prepare_tracks(release, recording_id, destination), genre)
 
@@ -687,10 +913,14 @@ def collection_roots(destination: Path) -> list[Path]:
         raise ValueError(f"{config_path}: mediaDirs must be a list")
     for directory in directories:
         if not isinstance(directory, str) or not directory.strip():
-            raise ValueError(f"{config_path}: mediaDirs entries must be non-empty strings")
+            raise ValueError(
+                f"{config_path}: mediaDirs entries must be non-empty strings"
+            )
         relative = Path(directory.strip().lstrip("/"))
         if not relative.parts or ".." in relative.parts:
-            raise ValueError(f"{config_path}: mediaDirs entries must name directories within the collection")
+            raise ValueError(
+                f"{config_path}: mediaDirs entries must name directories within the collection"
+            )
         path = Path(root) / relative
         if all(path.resolve() != existing.resolve() for existing in roots):
             roots.append(path)
@@ -702,13 +932,16 @@ RESERVED_YAML_STEMS = {"album", "artist", "artists", "files"}
 
 def directory_yaml_files(directory: Path) -> list[Path]:
     return sorted(
-        path for path in directory.iterdir()
+        path
+        for path in directory.iterdir()
         if path.is_file() and path.suffix.lower() in {".yml", ".yaml"}
     )
 
 
 def local_metadata(directory: Path, stem: str, key: str) -> dict[str, object]:
-    candidates = [path for path in directory_yaml_files(directory) if path.stem.casefold() == stem]
+    candidates = [
+        path for path in directory_yaml_files(directory) if path.stem.casefold() == stem
+    ]
     if len(candidates) > 1:
         raise ValueError(f"Multiple {stem} YAML files in {directory}")
     if not candidates:
@@ -717,7 +950,9 @@ def local_metadata(directory: Path, stem: str, key: str) -> dict[str, object]:
     if not content.strip():
         return {}
     document = load_document(content)
-    data = document.get(key, document.get(re.sub(r"(?<!^)([A-Z])", r"_\1", key).lower(), {}))
+    data = document.get(
+        key, document.get(re.sub(r"(?<!^)([A-Z])", r"_\1", key).lower(), {})
+    )
     if not is_mapping(data):
         raise ValueError(f"Expected {key} mapping in {candidates[0]}")
     logger.info("Using local %s metadata: %s", stem, candidates[0])
@@ -730,17 +965,22 @@ def scoped_album_directories(directory: Path) -> list[Path]:
     albums: list[Path] = []
     visited: set[Path] = set()
     scope = directory.resolve()
-    for root, children, filenames in os.walk(directory, followlinks=True, onerror=report_walk_error):
+    for root, children, filenames in os.walk(
+        directory, followlinks=True, onerror=report_walk_error
+    ):
         album = Path(root)
         resolved = album.resolve()
         if not resolved.is_relative_to(scope):
-            raise ValueError(f"Album directory {album} is outside selected directory {directory}")
+            raise ValueError(
+                f"Album directory {album} is outside selected directory {directory}"
+            )
         if resolved in visited:
             children.clear()
             continue
         visited.add(resolved)
         is_album = bool(re.fullmatch(r".+\s*\[\d{4}\]", album.name)) or any(
-            Path(name).stem.casefold() == "album" and Path(name).suffix.lower() in {".yml", ".yaml"}
+            Path(name).stem.casefold() == "album"
+            and Path(name).suffix.lower() in {".yml", ".yaml"}
             for name in filenames
         )
         if not is_album:
@@ -761,11 +1001,15 @@ def scoped_album_directories(directory: Path) -> list[Path]:
         else:
             children.sort()
     if not albums:
-        raise ValueError(f"Selected directory contains no album directories: {directory}")
+        raise ValueError(
+            f"Selected directory contains no album directories: {directory}"
+        )
     return albums
 
 
-def infer_album_identity(album: Path, *, artist_scope: bool = False) -> tuple[str, str, int]:
+def infer_album_identity(
+    album: Path, *, artist_scope: bool = False
+) -> tuple[str, str, int]:
     artist_data = local_metadata(album.parent, "artist", "artistData")
     album_data = local_metadata(album, "album", "albumData")
     track_data: list[dict[str, object]] = []
@@ -782,35 +1026,90 @@ def infer_album_identity(album: Path, *, artist_scope: bool = False) -> tuple[st
         track_data.append(data)
 
     def consensus(field: str) -> object:
-        values = {str(data[field]).strip() for data in track_data if data.get(field) not in (None, "", 0)}
+        values = {
+            str(data[field]).strip()
+            for data in track_data
+            if data.get(field) not in (None, "", 0)
+        }
         if len(values) > 1:
-            raise ValueError(f"Conflicting track {field} values in {album}: {sorted(values)}")
+            raise ValueError(
+                f"Conflicting track {field} values in {album}: {sorted(values)}"
+            )
         return next(iter(values), None)
 
     names = artist_data.get("artistNames", artist_data.get("artist_names"))
-    if names is not None and (not is_list(names) or not all(isinstance(name, str) for name in names)):
+    if names is not None and (
+        not is_list(names) or not all(isinstance(name, str) for name in names)
+    ):
         raise ValueError(f"artistNames must be a list of strings in {album.parent}")
-    artist = next((name.strip() for name in names if isinstance(name, str) and name.strip()), "") if is_list(names) else ""
-    artist = (artist or (unescape_name(album.parent.name) if artist_scope else None)
-              or album_data.get("albumartist") or album_data.get("artist")
-              or consensus("albumartist") or consensus("artist") or unescape_name(album.parent.name))
+    artist = (
+        next(
+            (name.strip() for name in names if isinstance(name, str) and name.strip()),
+            "",
+        )
+        if is_list(names)
+        else ""
+    )
+    artist = (
+        artist
+        or (unescape_name(album.parent.name) if artist_scope else None)
+        or album_data.get("albumartist")
+        or album_data.get("artist")
+        or consensus("albumartist")
+        or consensus("artist")
+        or unescape_name(album.parent.name)
+    )
     dated = re.fullmatch(r"(.*?)\s*\[(\d{4})\]", album.name)
-    title = album_data.get("name") or consensus("album") or unescape_name(dated[1] if dated else album.name)
+    title = (
+        album_data.get("name")
+        or consensus("album")
+        or unescape_name(dated[1] if dated else album.name)
+    )
     released = album_data.get("dateReleased", album_data.get("date_released"))
     if released is not None and not is_mapping(released):
         raise ValueError(f"Album dateReleased must be a mapping in {album}")
-    year = (released.get("y") if is_mapping(released) else None) or consensus("year") or (dated[2] if dated else None)
-    if (not isinstance(artist, str) or not artist.strip() or not isinstance(title, str) or not title.strip()
-            or not re.fullmatch(r"[1-9]\d{3}", str(year))):
-        raise ValueError(f"Could not determine artist, album and four-digit year for {album}")
-    logger.info("[%s] Inferred album: artist=%r title=%r year=%s", album, artist, title, year)
+    year = (
+        (released.get("y") if is_mapping(released) else None)
+        or consensus("year")
+        or (dated[2] if dated else None)
+    )
+    if (
+        not isinstance(artist, str)
+        or not artist.strip()
+        or not isinstance(title, str)
+        or not title.strip()
+        or not re.fullmatch(r"[1-9]\d{3}", str(year))
+    ):
+        raise ValueError(
+            f"Could not determine artist, album and four-digit year for {album}"
+        )
+    logger.info(
+        "[%s] Inferred album: artist=%r title=%r year=%s", album, artist, title, year
+    )
     return artist.strip(), title.strip(), int(str(year))
 
 
 def album_title_terms(title: str) -> list[str]:
     words = re.findall(r"[^\W_]+", title, re.UNICODE)
-    generic = {"a", "an", "the", "and", "of", "in", "at", "on", "from", "with", "live", "album"}
-    return list(dict.fromkeys(word.casefold() for word in words if word.casefold() not in generic))
+    generic = {
+        "a",
+        "an",
+        "the",
+        "and",
+        "of",
+        "in",
+        "at",
+        "on",
+        "from",
+        "with",
+        "live",
+        "album",
+    }
+    return list(
+        dict.fromkeys(
+            word.casefold() for word in words if word.casefold() not in generic
+        )
+    )
 
 
 def matching_album_artist(credits: object, artist: str) -> bool:
@@ -818,12 +1117,18 @@ def matching_album_artist(credits: object, artist: str) -> bool:
     expected = directory_name_key(artist)
     if directory_name_key(credit) == expected:
         return True
-    names = re.split(r"\s*(?:&|,|;|\bfeat\.?\b|\bfeaturing\b|\bwith\b|\band\b)\s*", credit, flags=re.IGNORECASE)
+    names = re.split(
+        r"\s*(?:&|,|;|\bfeat\.?\b|\bfeaturing\b|\bwith\b|\band\b)\s*",
+        credit,
+        flags=re.IGNORECASE,
+    )
     return any(directory_name_key(name) == expected for name in names)
 
 
 def rank_album_candidates(
-    candidates: list[dict[str, object]], artist: str, title: str,
+    candidates: list[dict[str, object]],
+    artist: str,
+    title: str,
 ) -> list[dict[str, object]]:
     terms = set(album_title_terms(title))
     expected_title = directory_name_key(title)
@@ -831,7 +1136,9 @@ def rank_album_candidates(
     for candidate in candidates:
         candidate_title = text_field(candidate, "title")
         exact = directory_name_key(candidate_title) == expected_title
-        if not exact and (not terms or not terms.issubset(set(album_title_terms(candidate_title)))):
+        if not exact and (
+            not terms or not terms.issubset(set(album_title_terms(candidate_title)))
+        ):
             logger.info("Rejecting unrelated release title %r", candidate_title)
             continue
         credits = candidate.get("artist-credit")
@@ -849,18 +1156,38 @@ def rank_album_candidates(
         primary = group.get("primary-type") if is_mapping(group) else None
         primary_rank = 0 if primary == "Album" else 1 if not primary else 2
         status = str(candidate.get("status", "")).casefold()
-        status_rank = {"official": 0, "promotion": 1, "bootleg": 2, "pseudo-release": 3}.get(status, 4)
+        status_rank = {
+            "official": 0,
+            "promotion": 1,
+            "bootleg": 2,
+            "pseudo-release": 3,
+        }.get(status, 4)
         date = candidate.get("date")
-        year = int(date[:4]) if isinstance(date, str) and re.match(r"^[1-9]\d{3}", date) else 9999
+        year = (
+            int(date[:4])
+            if isinstance(date, str) and re.match(r"^[1-9]\d{3}", date)
+            else 9999
+        )
         score = candidate.get("score")
         search_score = score if type(score) is int else 0
-        return (0 if exact else 1, primary_rank, status_rank, year, -search_score, text_field(candidate, "id"))
+        return (
+            0 if exact else 1,
+            primary_rank,
+            status_rank,
+            year,
+            -search_score,
+            text_field(candidate, "id"),
+        )
 
     return sorted(eligible, key=key)
 
 
 def resolve_album(
-    artist: str, title: str, year: int, client: OpenAI, catalogue: MusicBrainz,
+    artist: str,
+    title: str,
+    year: int,
+    client: OpenAI,
+    catalogue: MusicBrainz,
 ) -> tuple[dict[str, object], str]:
     terms = album_title_terms(title)
     broadened = False
@@ -870,7 +1197,9 @@ def resolve_album(
     genre = ""
     for title_terms in (None, terms):
         try:
-            candidates = search_candidates(catalogue, "release", artist, title, title_terms=title_terms)
+            candidates = search_candidates(
+                catalogue, "release", artist, title, title_terms=title_terms
+            )
             candidates = rank_album_candidates(candidates, artist, title)
             available.extend(candidates)
             if not candidates:
@@ -886,16 +1215,24 @@ def resolve_album(
                 "rather than the date of this particular release. Bootlegs are acceptable. "
                 "Reject unrelated concerts or albums.\n"
                 f"Numbered options:\n{json.dumps(options, ensure_ascii=False)}",
-                identifiers, "album",
+                identifiers,
+                "album",
             )
             release_id = text_field(candidates[0], "id")
             logger.info(
                 "Highest-ranked matching release: title=%r id=%s status=%r date=%r search_score=%r",
-                candidates[0].get("title"), release_id, candidates[0].get("status"),
-                candidates[0].get("date"), candidates[0].get("score"),
+                candidates[0].get("title"),
+                release_id,
+                candidates[0].get("status"),
+                candidates[0].get("date"),
+                candidates[0].get("score"),
             )
             if model_release_id != release_id:
-                logger.info("Using highest-ranked release %s instead of model choice %s", release_id, model_release_id)
+                logger.info(
+                    "Using highest-ranked release %s instead of model choice %s",
+                    release_id,
+                    model_release_id,
+                )
         except NoCatalogueMatch as error:
             last_error = error
             if title_terms is not None or not terms or terms == [title.casefold()]:
@@ -903,28 +1240,42 @@ def resolve_album(
             logger.warning(
                 "Full-title album lookup failed: %s; broadening to key title tokens %r "
                 "while retaining artist %r and local album year %d",
-                error, terms, artist, year,
+                error,
+                terms,
+                artist,
+                year,
             )
         else:
-            broadened = directory_name_key(text_field(candidates[0], "title")) != directory_name_key(title)
+            broadened = directory_name_key(
+                text_field(candidates[0], "title")
+            ) != directory_name_key(title)
             break
     else:
         raise RuntimeError("Album search exhausted unexpectedly")
     if release_id is None:
         ranked = rank_album_candidates(available, artist, title)
         if not ranked:
-            raise last_error or NoCatalogueMatch(f"No album match for {artist} - {title} [{year}]")
+            raise last_error or NoCatalogueMatch(
+                f"No album match for {artist} - {title} [{year}]"
+            )
         candidate = ranked[0]
         release_id = text_field(candidate, "id")
-        broadened = directory_name_key(text_field(candidate, "title")) != directory_name_key(title)
+        broadened = directory_name_key(
+            text_field(candidate, "title")
+        ) != directory_name_key(title)
         logger.warning(
             "Model rejected album matches; selecting best matching catalogue result: "
             "title=%r id=%s status=%r date=%r search_score=%r (score is not popularity)",
-            candidate.get("title"), release_id, candidate.get("status"), candidate.get("date"), candidate.get("score"),
+            candidate.get("title"),
+            release_id,
+            candidate.get("status"),
+            candidate.get("date"),
+            candidate.get("score"),
         )
         try:
             genre_data = ask_model(
-                client, SELECTION_PROMPT,
+                client,
+                SELECTION_PROMPT,
                 f"Identify a genre for artist {artist!r} and album {title!r}. "
                 "Return only genre: <valid genre>, or error if unknown.",
             )
@@ -933,27 +1284,38 @@ def resolve_album(
                 raise ValueError("Model genre must be a string")
             genre = value.strip()
         except NoCatalogueMatch as error:
-            logger.warning("Could not infer genre from model; trying neighboring tracks: %s", error)
+            logger.warning(
+                "Could not infer genre from model; trying neighboring tracks: %s", error
+            )
             genre = ""
     release = catalogue.get(f"release/{release_id}", inc="recordings+artist-credits")
     release_title = text_field(release, "title")
     title_matches = (
-        set(terms).issubset(set(album_title_terms(release_title))) if broadened
+        set(terms).issubset(set(album_title_terms(release_title)))
+        if broadened
         else directory_name_key(release_title) == directory_name_key(title)
     )
-    if (release.get("id") != release_id
-            or not title_matches
-            or not matching_album_artist(release.get("artist-credit"), artist)):
-        raise ValueError(f"Selected release does not match scoped album {artist} - {title} [{year}]")
+    if (
+        release.get("id") != release_id
+        or not title_matches
+        or not matching_album_artist(release.get("artist-credit"), artist)
+    ):
+        raise ValueError(
+            f"Selected release does not match scoped album {artist} - {title} [{year}]"
+        )
     logger.info(
         "Selected album %r (%s): release date=%r; using local album year %d for track metadata",
-        release_title, release_id, release.get("date"), year,
+        release_title,
+        release_id,
+        release.get("date"),
+        year,
     )
     return release, genre
 
 
 def missing_album_tracks(
-    prepared: list[tuple[Path, dict[str, object]]], album: Path,
+    prepared: list[tuple[Path, dict[str, object]]],
+    album: Path,
 ) -> list[tuple[Path, dict[str, object]]]:
     existing_titles: set[str] = set()
     yaml_stems: set[str] = set()
@@ -962,17 +1324,25 @@ def missing_album_tracks(
     for path in sorted(album.iterdir()):
         if not path.is_file():
             continue
-        if path.suffix.lower() in {".yml", ".yaml"} and path.stem.casefold() not in RESERVED_YAML_STEMS:
+        if (
+            path.suffix.lower() in {".yml", ".yaml"}
+            and path.stem.casefold() not in RESERVED_YAML_STEMS
+        ):
             yaml_stems.add(path.stem.casefold())
             content = path.read_text(encoding="utf-8-sig")
             if content.strip():
                 document = load_document(content)
                 data = document.get("trackData", document.get("track_data"))
-                if (is_mapping(data) and isinstance(data.get("title"), str)
-                        and path.stem.casefold() not in prepared_stems):
+                if (
+                    is_mapping(data)
+                    and isinstance(data.get("title"), str)
+                    and path.stem.casefold() not in prepared_stems
+                ):
                     existing_titles.add(directory_name_key(cast(str, data["title"])))
         elif path.suffix.lower() in MEDIA_EXTENSIONS:
-            title = re.sub(r"^\d+(?:[.-]\d+)?\s*[-.]\s*|^\d+\s+", "", unescape_name(path.stem))
+            title = re.sub(
+                r"^\d+(?:[.-]\d+)?\s*[-.]\s*|^\d+\s+", "", unescape_name(path.stem)
+            )
             media.setdefault(directory_name_key(title), []).append(path)
     missing: list[tuple[Path, dict[str, object]]] = []
     for path, data in prepared:
@@ -982,21 +1352,30 @@ def missing_album_tracks(
             continue
         if title_key in existing_titles:
             matches = [
-                candidate for candidate, fields in prepared
+                candidate
+                for candidate, fields in prepared
                 if candidate.stem.casefold() not in yaml_stems
                 and directory_name_key(text_field(fields, "title")) == title_key
             ]
             if len(matches) > 1:
-                raise ValueError(f"Ambiguous existing YAML for repeated track title {title_key!r} in {album}")
+                raise ValueError(
+                    f"Ambiguous existing YAML for repeated track title {title_key!r} in {album}"
+                )
             logger.info("Skipping existing scoped track by title: %s", path)
             continue
         siblings = media.get(title_key, [])
-        exact = [sibling for sibling in siblings if sibling.stem.casefold() == path.stem.casefold()]
+        exact = [
+            sibling
+            for sibling in siblings
+            if sibling.stem.casefold() == path.stem.casefold()
+        ]
         if exact:
             siblings = exact
         stems = {sibling.stem for sibling in siblings}
         if len(stems) > 1:
-            raise ValueError(f"Ambiguous local media basenames for {path}: {sorted(stems)}")
+            raise ValueError(
+                f"Ambiguous local media basenames for {path}: {sorted(stems)}"
+            )
         if siblings:
             path = siblings[0].with_suffix(".yml")
             if path.stem.casefold() in yaml_stems:
@@ -1004,34 +1383,54 @@ def missing_album_tracks(
                 continue
         missing.append((path, data))
     if len({path for path, _ in missing}) != len(missing):
-        raise ValueError(f"Multiple catalogue tracks match the same local media sidecar in {album}")
+        raise ValueError(
+            f"Multiple catalogue tracks match the same local media sidecar in {album}"
+        )
     return missing
 
 
 def directory_loop(
-    directory: Path, sleep_between_files: int = 30, llm_enabled: bool = True,
-    force: bool = False, dry_run: bool = False, count: int | None = None,
-    *, max_attempts: int = MAX_ATTEMPTS, retry_delay: float = 2.0,
+    directory: Path,
+    sleep_between_files: int = 30,
+    llm_enabled: bool = True,
+    force: bool = False,
+    dry_run: bool = False,
+    count: int | None = None,
+    *,
+    max_attempts: int = MAX_ATTEMPTS,
+    retry_delay: float = 2.0,
     max_retry_delay: float = MAX_RETRY_DELAY,
 ) -> bool:
     if sleep_between_files < 0 or (count is not None and count < 0):
         raise ValueError("sleep and count must be non-negative")
     catalogue = MusicBrainz(
-        max_attempts=max_attempts, retry_delay=retry_delay, max_retry_delay=max_retry_delay,
+        max_attempts=max_attempts,
+        retry_delay=retry_delay,
+        max_retry_delay=max_retry_delay,
     )
     albums = scoped_album_directories(directory)
-    logger.info("Directory mode: %s; %d album(s); request files are not read", directory, len(albums))
+    logger.info(
+        "Directory mode: %s; %d album(s); request files are not read",
+        directory,
+        len(albums),
+    )
     if force:
-        logger.info("Directory mode only creates missing track YAML; --force does not refresh existing files")
+        logger.info(
+            "Directory mode only creates missing track YAML; --force does not refresh existing files"
+        )
     succeeded = True
     client: OpenAI | None = None
     for index, album in enumerate(albums):
         if count is not None and index >= count:
             break
         try:
-            artist, title, year = infer_album_identity(album, artist_scope=album != directory)
+            artist, title, year = infer_album_identity(
+                album, artist_scope=album != directory
+            )
             if not llm_enabled:
-                logger.info("[%s] Lookup disabled: %s - %s [%d]", album, artist, title, year)
+                logger.info(
+                    "[%s] Lookup disabled: %s - %s [%d]", album, artist, title, year
+                )
                 continue
             if index:
                 time.sleep(sleep_between_files)
@@ -1039,16 +1438,30 @@ def directory_loop(
                 client = get_client()
             release, genre = resolve_album(artist, title, year, client, catalogue)
             prepared = prepare_tracks(
-                release, None, album.parent.parent, album_dir=album,
-                album_year=year, album_title=title, album_artist=artist,
+                release,
+                None,
+                album.parent.parent,
+                album_dir=album,
+                album_year=year,
+                album_title=title,
+                album_artist=artist,
             )
             missing = missing_album_tracks(prepared, album)
-            logger.info("[%s] %d catalogue tracks; %d missing YAML files", album, len(prepared), len(missing))
+            logger.info(
+                "[%s] %d catalogue tracks; %d missing YAML files",
+                album,
+                len(prepared),
+                len(missing),
+            )
             tracks = format_tracks(missing, genre)
             save_tracks(tracks, album, force=False, dry_run=dry_run)
         except (APIError, *YAML_ERRORS) as error:
-            logger.warning("[%s] Could not create missing album tracks: %s", album, error,
-                           exc_info=logger.isEnabledFor(logging.DEBUG))
+            logger.warning(
+                "[%s] Could not create missing album tracks: %s",
+                album,
+                error,
+                exc_info=logger.isEnabledFor(logging.DEBUG),
+            )
             succeeded = False
     return succeeded
 
@@ -1065,7 +1478,9 @@ def iter_duplicate_candidates(roots: list[Path]) -> Iterator[Path]:
         if not root.is_dir():
             raise ValueError(f"Collection media directory is not a directory: {root}")
         logger.info("Scanning collection for existing tracks: %s", root)
-        for directory, subdirs, filenames in os.walk(root, followlinks=True, onerror=report_walk_error):
+        for directory, subdirs, filenames in os.walk(
+            root, followlinks=True, onerror=report_walk_error
+        ):
             folder = Path(directory)
             stat = folder.stat()
             identity = (stat.st_dev, stat.st_ino)
@@ -1105,7 +1520,9 @@ class ExistingTrackIndex:
         target = load_document(tracks[0][1]).get("trackData")
         if not is_mapping(target):
             raise ValueError("Proposed track has no trackData")
-        return self.find_key(track_key(text_field(target, "artist"), text_field(target, "title")))
+        return self.find_key(
+            track_key(text_field(target, "artist"), text_field(target, "title"))
+        )
 
     def find_key(self, key: tuple[str, str]) -> Path | None:
         logger.info("Checking collection for an existing track: %s - %s", *key)
@@ -1129,10 +1546,16 @@ class ExistingTrackIndex:
             self.scanned += 1
             now = time.monotonic()
             if now - last_progress >= 5:
-                logger.info("Existing-track check: scanned %d files so far; currently in %s", self.scanned, path.parent)
+                logger.info(
+                    "Existing-track check: scanned %d files so far; currently in %s",
+                    self.scanned,
+                    path.parent,
+                )
                 last_progress = now
             if path.is_symlink():
-                logger.warning("[%s] Skipping symlink while checking existing tracks", path)
+                logger.warning(
+                    "[%s] Skipping symlink while checking existing tracks", path
+                )
                 continue
             keys: list[tuple[str, str]] = []
             try:
@@ -1146,14 +1569,24 @@ class ExistingTrackIndex:
                         keys.append(track_key(artist, title))
                 elif path.suffix.lower() in MEDIA_EXTENSIONS:
                     media = load_media(path)
-                    artists, titles = text_values(media, "artist"), text_values(media, "title")
-                    keys.extend(track_key(artist, title) for artist in artists for title in titles)
+                    artists, titles = text_values(media, "artist"), text_values(
+                        media, "title"
+                    )
+                    keys.extend(
+                        track_key(artist, title)
+                        for artist in artists
+                        for title in titles
+                    )
             except (*YAML_ERRORS, mutagen.MutagenError) as error:
                 logger.warning("[%s] Could not inspect existing track: %s", path, error)
             for found in keys:
                 self.matches.setdefault(found, path)
             if key in self.matches:
-                logger.info("Found existing track after scanning %d files: %s", self.scanned, self.matches[key])
+                logger.info(
+                    "Found existing track after scanning %d files: %s",
+                    self.scanned,
+                    self.matches[key],
+                )
                 return self.matches[key]
         if not self.complete:
             self.complete = True
@@ -1161,12 +1594,17 @@ class ExistingTrackIndex:
         return None
 
 
-def find_existing_track(tracks: list[tuple[Path, str]], roots: list[Path]) -> Path | None:
+def find_existing_track(
+    tracks: list[tuple[Path, str]], roots: list[Path]
+) -> Path | None:
     return ExistingTrackIndex(roots).find(tracks)
 
 
 def save_tracks(
-    tracks: list[tuple[Path, str]], destination: Path, force: bool = False, dry_run: bool = False,
+    tracks: list[tuple[Path, str]],
+    destination: Path,
+    force: bool = False,
+    dry_run: bool = False,
 ) -> None:
     created = updated = skipped = unchanged = previewed = 0
     pending: list[tuple[Path, str, bool]] = []
@@ -1187,7 +1625,10 @@ def save_tracks(
             skipped += 1
             continue
         if exists:
-            logger.info("Refreshing core metadata, preserving identifiers and mediaFileData: %s", path)
+            logger.info(
+                "Refreshing core metadata, preserving identifiers and mediaFileData: %s",
+                path,
+            )
             original = validate_track_yaml_content(path.read_text(encoding="utf-8"))
             completed = validate_track_yaml_content(content)
             # --force refreshes core metadata but keeps all identifiers and local-file data.
@@ -1211,7 +1652,9 @@ def save_tracks(
             logger.info("Creating missing artist/album directories: %s", path.parent)
         path.parent.mkdir(parents=True, exist_ok=True)
         if not existing_album and not AlbumPathBuilder.of(path.parent).valid:
-            raise ValueError(f"Output is not a valid mediascan album directory: {path.parent}")
+            raise ValueError(
+                f"Output is not a valid mediascan album directory: {path.parent}"
+            )
         backup = path.with_name(path.name + ".bak") if exists else None
         if backup is not None and backup.is_symlink():
             raise ValueError(f"Refusing a symlink backup: {backup}")
@@ -1228,7 +1671,11 @@ def save_tracks(
             created += 1
     logger.info(
         "Track file summary: %d created, %d updated, %d skipped, %d unchanged, %d previewed",
-        created, updated, skipped, unchanged, previewed,
+        created,
+        updated,
+        skipped,
+        unchanged,
+        previewed,
     )
 
 
@@ -1240,16 +1687,22 @@ def input_lines(path: Path, lines: list[str]) -> Iterator[tuple[int, str]]:
             logger.debug("[%s:%d] Ignoring blank line", path, number)
 
 
-def save_input_snapshot(path: Path, content: bytes, *, create_only: bool = False) -> None:
+def save_input_snapshot(
+    path: Path, content: bytes, *, create_only: bool = False
+) -> None:
     def write(stream: TextWriter) -> None:
         stream.write(content.decode("utf-8"))
 
     save_yaml_atomically(path, write, create_only=create_only)
 
 
-def remove_processed_line(path: Path, lines: list[str], number: int, expected: bytes) -> bytes:
+def remove_processed_line(
+    path: Path, lines: list[str], number: int, expected: bytes
+) -> bytes:
     if path.is_symlink() or path.read_bytes() != expected:
-        raise ValueError(f"Input file changed during processing; refusing to overwrite: {path}")
+        raise ValueError(
+            f"Input file changed during processing; refusing to overwrite: {path}"
+        )
     remaining = lines.copy()
     remaining[number - 1] = ""
     bom = b"\xef\xbb\xbf" if expected.startswith(b"\xef\xbb\xbf") else b""
@@ -1275,30 +1728,51 @@ def default_destination() -> Path:
         raise ValueError(f"{config_path}: mediaDirs[0] must be a non-empty string")
     relative = Path(first.strip().lstrip("/"))
     if not relative.parts or ".." in relative.parts:
-        raise ValueError(f"{config_path}: mediaDirs[0] must name a directory within the collection")
+        raise ValueError(
+            f"{config_path}: mediaDirs[0] must name a directory within the collection"
+        )
     destination = Path(root) / relative
     logger.info("Selected first mediaDirs entry %r -> %s", first, destination)
     return destination
 
 
 def main_loop(
-    specific_file: Path, specific_dir: Path | None = None, sleep_between_files: int = 30,
-    llm_enabled: bool = True, force: bool = False, dry_run: bool = False, count: int | None = None,
-    *, target_dir: Path | None = None, max_attempts: int = MAX_ATTEMPTS,
-    retry_delay: float = 2.0, max_retry_delay: float = MAX_RETRY_DELAY,
+    specific_file: Path,
+    specific_dir: Path | None = None,
+    sleep_between_files: int = 30,
+    llm_enabled: bool = True,
+    force: bool = False,
+    dry_run: bool = False,
+    count: int | None = None,
+    *,
+    target_dir: Path | None = None,
+    max_attempts: int = MAX_ATTEMPTS,
+    retry_delay: float = 2.0,
+    max_retry_delay: float = MAX_RETRY_DELAY,
 ) -> bool:
     if target_dir is not None:
         if specific_dir is not None:
-            raise ValueError("A scoped directory cannot be combined with a destination override")
+            raise ValueError(
+                "A scoped directory cannot be combined with a destination override"
+            )
         return directory_loop(
-            target_dir, sleep_between_files, llm_enabled, force, dry_run, count,
-            max_attempts=max_attempts, retry_delay=retry_delay, max_retry_delay=max_retry_delay,
+            target_dir,
+            sleep_between_files,
+            llm_enabled,
+            force,
+            dry_run,
+            count,
+            max_attempts=max_attempts,
+            retry_delay=retry_delay,
+            max_retry_delay=max_retry_delay,
         )
     started = time.perf_counter()
     if sleep_between_files < 0 or (count is not None and count < 0):
         raise ValueError("sleep and count must be non-negative")
     catalogue = MusicBrainz(
-        max_attempts=max_attempts, retry_delay=retry_delay, max_retry_delay=max_retry_delay,
+        max_attempts=max_attempts,
+        retry_delay=retry_delay,
+        max_retry_delay=max_retry_delay,
     )
     if not specific_file.is_file():
         raise ValueError(f"Input file does not exist: {specific_file}")
@@ -1312,11 +1786,19 @@ def main_loop(
     roots = collection_roots(specific_dir) if use_collection_roots else [specific_dir]
     logger.info(
         "Starting batch: input=%s, destination=%s, llm=%s, model=%s, force=%s, dry_run=%s, count=%s, sleep=%ds",
-        specific_file, specific_dir, llm_enabled, MODEL_NAME, force, dry_run,
-        count if count is not None else "unlimited", sleep_between_files,
+        specific_file,
+        specific_dir,
+        llm_enabled,
+        MODEL_NAME,
+        force,
+        dry_run,
+        count if count is not None else "unlimited",
+        sleep_between_files,
     )
     if dry_run and llm_enabled:
-        logger.info("[dry-run] Lookups enabled; no directories, YAML files or backups will be written")
+        logger.info(
+            "[dry-run] Lookups enabled; no directories, YAML files or backups will be written"
+        )
     if not llm_enabled:
         logger.info("LLM disabled; no provider or MusicBrainz requests and no writes")
     logger.info("Reading UTF-8 request file: %s", specific_file)
@@ -1329,7 +1811,9 @@ def main_loop(
         input_backup = specific_file.with_name(specific_file.name + ".bak")
         if input_backup.is_symlink():
             raise ValueError(f"Refusing a symlink input backup: {input_backup}")
-        save_input_snapshot(input_backup, input_content, create_only=not input_backup.exists())
+        save_input_snapshot(
+            input_backup, input_content, create_only=not input_backup.exists()
+        )
         logger.info("Input file backed up to %s before processing", input_backup)
     client: OpenAI | None = None
     existing_index: ExistingTrackIndex | None = None
@@ -1346,7 +1830,9 @@ def main_loop(
             listed += 1
             continue
         if processed:
-            logger.info("Waiting %d second(s) before next input line", sleep_between_files)
+            logger.info(
+                "Waiting %d second(s) before next input line", sleep_between_files
+            )
             time.sleep(sleep_between_files)
         processed += 1
         logger.info("[%s:%d] Resolving: %s", specific_file, number, text)
@@ -1360,16 +1846,23 @@ def main_loop(
             target = prepared[0][0]
             alternate = target.with_suffix(".yaml")
             force_existing = force and (
-                target.exists() or target.is_symlink() or alternate.exists() or alternate.is_symlink()
+                target.exists()
+                or target.is_symlink()
+                or alternate.exists()
+                or alternate.is_symlink()
             )
             existing: Path | None = None
             if recording_id and len(prepared) == 1 and not force_existing:
                 if existing_index is None:
                     existing_index = ExistingTrackIndex(collection_roots(specific_dir))
                 data = prepared[0][1]
-                existing = existing_index.find_key(track_key(text_field(data, "artist"), text_field(data, "title")))
+                existing = existing_index.find_key(
+                    track_key(text_field(data, "artist"), text_field(data, "title"))
+                )
             if existing is not None:
-                logger.info("Skipping track already present in collection: %s", existing)
+                logger.info(
+                    "Skipping track already present in collection: %s", existing
+                )
             else:
                 tracks = format_tracks(prepared, genre)
                 output_root = target.parent.parent.parent
@@ -1379,13 +1872,22 @@ def main_loop(
                         actual = path if path.exists() else path.with_suffix(".yaml")
                         if actual.is_file():
                             try:
-                                existing_index.remember(actual, actual.read_text(encoding="utf-8"))
+                                existing_index.remember(
+                                    actual, actual.read_text(encoding="utf-8")
+                                )
                             except YAML_ERRORS as error:
-                                logger.warning("[%s] Could not index saved track: %s", actual, error)
+                                logger.warning(
+                                    "[%s] Could not index saved track: %s",
+                                    actual,
+                                    error,
+                                )
         except APIStatusError as error:
             logger.warning(
                 "[%s:%d] Provider HTTP %d: %s. Check LLM_BASE_URL, LLM_API_KEY and LLM_MODEL.",
-                specific_file, number, error.status_code, error,
+                specific_file,
+                number,
+                error.status_code,
+                error,
                 exc_info=logger.isEnabledFor(logging.DEBUG),
             )
             succeeded = False
@@ -1393,22 +1895,35 @@ def main_loop(
         except (APIError, *YAML_ERRORS) as error:
             logger.warning(
                 "[%s:%d] Could not populate %r: %s",
-                specific_file, number, text, error, exc_info=logger.isEnabledFor(logging.DEBUG),
+                specific_file,
+                number,
+                text,
+                error,
+                exc_info=logger.isEnabledFor(logging.DEBUG),
             )
             succeeded = False
             failed += 1
         else:
             if update_input:
                 # Abort on queue-write errors rather than processing more lines with stale state.
-                input_content = remove_processed_line(specific_file, lines, number, input_content)
+                input_content = remove_processed_line(
+                    specific_file, lines, number, input_content
+                )
             completed += 1
             logger.info(
                 "[%s:%d] Completed in %.2fs (%d proposed track file(s))",
-                specific_file, number, time.perf_counter() - line_started, len(prepared),
+                specific_file,
+                number,
+                time.perf_counter() - line_started,
+                len(prepared),
             )
     logger.info(
         "Batch complete in %.2fs: %d processed, %d completed, %d failed, %d listed (lookup disabled)",
-        time.perf_counter() - started, processed, completed, failed, listed,
+        time.perf_counter() - started,
+        processed,
+        completed,
+        failed,
+        listed,
     )
     return succeeded
 
@@ -1417,67 +1932,132 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     targets = parser.add_mutually_exclusive_group()
     targets.add_argument(
-        "--file", type=Path,
+        "--file",
+        type=Path,
         help="UTF-8 request file (default: $MOONGAS_COLLECTION_ROOTDIR/todo.txt).",
     )
     targets.add_argument(
-        "-d", "--dir", type=Path,
+        "-d",
+        "--dir",
+        type=Path,
         help="Create only missing track YAML in this album directory or albums beneath an artist directory; infer artist, album and year locally.",
     )
-    parser.add_argument("--sleep", type=int, default=30, help="Seconds between input lines or directory-mode albums (default: 30).")
     parser.add_argument(
-        "--max-attempts", type=int, default=MAX_ATTEMPTS,
+        "--sleep",
+        type=int,
+        default=30,
+        help="Seconds between input lines or directory-mode albums (default: 30).",
+    )
+    parser.add_argument(
+        "--max-attempts",
+        type=int,
+        default=MAX_ATTEMPTS,
         help=f"Total attempts per MusicBrainz request, including the first (default: {MAX_ATTEMPTS}; 1 disables retries).",
     )
     parser.add_argument(
-        "--retry-delay", type=float, default=2.0,
+        "--retry-delay",
+        type=float,
+        default=2.0,
         help="Initial MusicBrainz retry backoff in seconds, doubled after each failure (default: 2).",
     )
     parser.add_argument(
-        "--max-retry-delay", type=float, default=MAX_RETRY_DELAY,
+        "--max-retry-delay",
+        type=float,
+        default=MAX_RETRY_DELAY,
         help=f"Cap for exponential backoff in seconds; longer Retry-After headers are honored (default: {MAX_RETRY_DELAY:g}).",
     )
-    parser.add_argument("--llm", type=parse_boolean, default=True, metavar="true|false", help="False lists input without requests or writes.")
-    parser.add_argument("--force", action="store_true", help="Refresh existing core metadata, keeping identifiers and mediaFileData; back up originals.")
-    parser.add_argument("-c", "--count", type=int, help="Process at most this many non-empty lines or directory-mode albums, including failed attempts.")
     parser.add_argument(
-        "-n", "--dry-run", action="store_true",
+        "--llm",
+        type=parse_boolean,
+        default=True,
+        metavar="true|false",
+        help="False lists input without requests or writes.",
+    )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Refresh existing core metadata, keeping identifiers and mediaFileData; back up originals.",
+    )
+    parser.add_argument(
+        "-c",
+        "--count",
+        type=int,
+        help="Process at most this many non-empty lines or directory-mode albums, including failed attempts.",
+    )
+    parser.add_argument(
+        "-n",
+        "--dry-run",
+        action="store_true",
         help="Resolve requests and show diffs without writing output, backups, or input-file changes.",
     )
     args = parser.parse_args()
     if args.sleep < 0 or (args.count is not None and args.count < 0):
         parser.error("--sleep and --count must be non-negative")
     try:
-        validate_retry_options(args.max_attempts, args.retry_delay, args.max_retry_delay)
+        validate_retry_options(
+            args.max_attempts, args.retry_delay, args.max_retry_delay
+        )
     except ValueError as error:
         parser.error(str(error))
     logging.basicConfig(
-        level=getattr(logging, os.environ.get("LOG_LEVEL", "INFO").upper(), logging.INFO),
+        level=getattr(
+            logging, os.environ.get("LOG_LEVEL", "INFO").upper(), logging.INFO
+        ),
         format="%(asctime)s %(levelname)s %(message)s",
     )
     logger.info(
         "MusicBrainz retry settings: max_attempts=%d retry_delay=%.2fs max_retry_delay=%.2fs",
-        args.max_attempts, args.retry_delay, args.max_retry_delay,
+        args.max_attempts,
+        args.retry_delay,
+        args.max_retry_delay,
     )
     try:
         if args.dir is not None:
-            return 0 if directory_loop(
-                args.dir, args.sleep, args.llm, args.force, args.dry_run, args.count,
-                max_attempts=args.max_attempts, retry_delay=args.retry_delay, max_retry_delay=args.max_retry_delay,
-            ) else 1
+            return (
+                0
+                if directory_loop(
+                    args.dir,
+                    args.sleep,
+                    args.llm,
+                    args.force,
+                    args.dry_run,
+                    args.count,
+                    max_attempts=args.max_attempts,
+                    retry_delay=args.retry_delay,
+                    max_retry_delay=args.max_retry_delay,
+                )
+                else 1
+            )
         input_file = args.file
         if input_file is None:
             root = os.environ.get("MOONGAS_COLLECTION_ROOTDIR")
             if not root:
-                raise ValueError("MOONGAS_COLLECTION_ROOTDIR must be set, or use --file")
+                raise ValueError(
+                    "MOONGAS_COLLECTION_ROOTDIR must be set, or use --file"
+                )
             input_file = Path(root) / "todo.txt"
             logger.info("Using default input file: %s", input_file)
-        return 0 if main_loop(
-            input_file, None, args.sleep, args.llm, args.force, args.dry_run, args.count, target_dir=args.dir,
-            max_attempts=args.max_attempts, retry_delay=args.retry_delay, max_retry_delay=args.max_retry_delay,
-        ) else 1
+        return (
+            0
+            if main_loop(
+                input_file,
+                None,
+                args.sleep,
+                args.llm,
+                args.force,
+                args.dry_run,
+                args.count,
+                target_dir=args.dir,
+                max_attempts=args.max_attempts,
+                retry_delay=args.retry_delay,
+                max_retry_delay=args.max_retry_delay,
+            )
+            else 1
+        )
     except (APIError, *YAML_ERRORS) as error:
-        logger.error("Batch aborted: %s", error, exc_info=logger.isEnabledFor(logging.DEBUG))
+        logger.error(
+            "Batch aborted: %s", error, exc_info=logger.isEnabledFor(logging.DEBUG)
+        )
         return 1
     except KeyboardInterrupt:
         logger.info("Interrupted by user; exiting")

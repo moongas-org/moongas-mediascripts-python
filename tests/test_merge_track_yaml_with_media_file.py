@@ -2,8 +2,10 @@ import logging
 import os
 import subprocess
 import sys
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from pathlib import Path
-from unittest.mock import MagicMock
+from typing import NoReturn, Protocol, cast
 
 import pytest
 import yaml
@@ -15,6 +17,64 @@ from mutagen.id3 import ID3, COMM
 from mediascripts.track.track_yaml import compare_track_yaml_with_media_file as compare
 from mediascripts.track.track_yaml import merge_track_yaml_with_media_file as merge
 from mediascripts.track.track_yaml.track_yaml_common import TAG_FIELDS
+
+
+class SaveableTags(Protocol):
+    def save(self, filething: Path | None = None) -> None: ...
+
+
+class ID3Tags(Protocol):
+    def add(self, frame: object) -> None: ...
+    def getall(self, key: str) -> list[object]: ...
+
+
+class HasText(Protocol):
+    text: list[str]
+
+
+class MediaFileRecord(Protocol):
+    path: str
+
+
+class MediaFileDataReader(Protocol):
+    @classmethod
+    def from_yaml(cls, content: str) -> MediaFileRecord: ...
+
+
+def save_tags(tags: EasyID3 | ID3, path: Path) -> None:
+    cast(SaveableTags, tags).save(path)
+
+
+def id3_tags(tags: ID3) -> ID3Tags:
+    return cast(ID3Tags, tags)
+
+
+def fixed_input(response: str) -> Callable[[str], str]:
+    def choose(_prompt: str) -> str:
+        return response
+
+    return choose
+
+
+def next_input(responses: Iterator[str]) -> Callable[[str], str]:
+    def choose(_prompt: str) -> str:
+        return next(responses)
+
+    return choose
+
+
+def unexpected_input(_prompt: str) -> NoReturn:
+    pytest.fail("Unexpected prompt")
+
+
+@dataclass
+class FakeAudioInfo:
+    length: float
+
+
+@dataclass
+class FakeAudio:
+    info: FakeAudioInfo
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Pseudo-terminal test requires POSIX")
@@ -89,10 +149,10 @@ def track(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "album": "Album", "genre": "Rock", "date": "1995-03-27", "tracknumber": "1/10",
     }.items():
         tags[key] = value
-    tags.save(path)
+    save_tags(tags, path)
     id3 = ID3(path)
-    id3.add(COMM(encoding=3, lang="eng", desc="note", text=["Keep this comment"]))
-    id3.save(path)
+    id3_tags(id3).add(COMM(encoding=3, lang="eng", desc="note", text=["Keep this comment"]))
+    save_tags(id3, path)
     path.with_suffix(".yml").write_text(
         "# Keep this comment\ntrackData:\n"
         '  title: "Track" # inline comment\n'
@@ -118,14 +178,16 @@ def test_accept_either_source_for_each_field(
     tag = TAG_FIELDS[field]
     tags = EasyID3(track)
     tags[tag] = "2001-06-12" if field == "year" else "Different"
-    tags.save(track)
+    save_tags(tags, track)
     before_media = track.read_bytes()
-    monkeypatch.setattr("builtins.input", lambda prompt: choice)
+    monkeypatch.setattr("builtins.input", fixed_input(choice))
 
     assert merge.merge_track(track)
     assert compare.compare_track(track, quiet=True)
     assert EasyID3(track)["tracknumber"] == ["1/10"]
-    assert ID3(track).getall("COMM")[0].text == ["Keep this comment"]
+    comment = id3_tags(ID3(track)).getall("COMM")[0]
+    assert isinstance(comment, COMM)
+    assert cast(HasText, comment).text == ["Keep this comment"]
     yaml_text = track.with_suffix(".yml").read_text(encoding="utf-8")
     assert "# Keep this comment" in yaml_text
     assert "# inline comment" in yaml_text
@@ -138,13 +200,14 @@ def test_accept_either_source_for_each_field(
     assert set(media_file) <= MEDIAFILE_FIELDS
     assert "albumPath" not in media_file
     assert "artistPath" not in media_file
-    assert MediaFileData.from_yaml(yaml.safe_dump(media_file)).path == media_file["path"]
+    record = cast(MediaFileDataReader, MediaFileData).from_yaml(yaml.safe_dump(media_file))
+    assert record.path == media_file["path"]
     validate_track_yaml_content(yaml.safe_dump({
         "trackData": document["trackData"], "mediaFileData": [media_file],
     }))
     assert media_file["size"] == track.stat().st_size
     assert media_file["format"] == "mp3"
-    expected_media_values = {
+    expected_media_values: dict[str, str | int] = {
         "title": "Track",
         "artist": "Artist",
         "albumartist": "Artist",
@@ -172,8 +235,8 @@ def test_accept_yaml_logs_copy_and_confirms_persisted_id3_tag(
 ) -> None:
     tags = EasyID3(track)
     tags["title"] = "Different title"
-    tags.save(track)
-    monkeypatch.setattr("builtins.input", lambda prompt: "y")
+    save_tags(tags, track)
+    monkeypatch.setattr("builtins.input", fixed_input("y"))
 
     with caplog.at_level(logging.INFO):
         assert merge.merge_track(track, quiet=quiet)
@@ -204,8 +267,8 @@ def test_merge_preserves_acoustid_results_without_recordings(
     original_result = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))[media_key][0]["acoustidData"]
     tags = EasyID3(track)
     tags["title"] = "Different title"
-    tags.save(track)
-    monkeypatch.setattr("builtins.input", lambda prompt: choice)
+    save_tags(tags, track)
+    monkeypatch.setattr("builtins.input", fixed_input(choice))
 
     assert merge.merge_track(track)
 
@@ -226,10 +289,10 @@ def test_custom_value_is_saved_to_both_files(
     tag = TAG_FIELDS[field]
     tags = EasyID3(track)
     tags[tag] = "2001" if field == "year" else "Different"
-    tags.save(track)
+    save_tags(tags, track)
     custom = "2020" if field == "year" else "Custom value"
     choices = iter(["E", "", "bad-year", " 2020 "] if field == "year" else ["e", " ", f" {custom} "])
-    monkeypatch.setattr("builtins.input", lambda prompt: next(choices))
+    monkeypatch.setattr("builtins.input", next_input(choices))
     with caplog.at_level(logging.INFO):
         assert merge.merge_track(track, quiet=True)
 
@@ -251,7 +314,7 @@ def test_custom_input_interruption_does_not_change_files(
 ) -> None:
     tags = EasyID3(track)
     tags["title"] = "Different"
-    tags.save(track)
+    save_tags(tags, track)
     before = (track.read_bytes(), track.with_suffix(".yml").read_bytes())
 
     def choose(prompt: str) -> str:
@@ -271,9 +334,9 @@ def test_skip_preserves_conflicting_metadata_but_adds_media_file_data(
 ) -> None:
     tags = EasyID3(track)
     tags["title"] = "Different"
-    tags.save(track)
+    save_tags(tags, track)
     before_media = track.read_bytes()
-    monkeypatch.setattr("builtins.input", lambda prompt: choice)
+    monkeypatch.setattr("builtins.input", fixed_input(choice))
     assert not merge.merge_track(track)
     assert track.read_bytes() == before_media
     assert yaml.safe_load(track.with_suffix(".yml").read_text(encoding="utf-8"))["trackData"]["title"] == "Track"
@@ -287,9 +350,9 @@ def test_invalid_input_reprompts_and_uppercase_shortcut_works(
 ) -> None:
     tags = EasyID3(track)
     tags["title"] = "Different"
-    tags.save(track)
+    save_tags(tags, track)
     choices = iter(["invalid", "Y"])
-    monkeypatch.setattr("builtins.input", lambda prompt: next(choices))
+    monkeypatch.setattr("builtins.input", next_input(choices))
     assert merge.merge_track(track)
     output = capsys.readouterr().out
     assert "Press y, m, e, or s" in output
@@ -307,9 +370,9 @@ def test_missing_or_multiple_media_values_cannot_be_copied_to_scalar_yaml(
         tags["title"] = values
     else:
         del tags["title"]
-    tags.save(track)
+    save_tags(tags, track)
     choices = iter(["m", "s"])
-    monkeypatch.setattr("builtins.input", lambda prompt: next(choices))
+    monkeypatch.setattr("builtins.input", next_input(choices))
     assert not merge.merge_track(track)
     assert "Cannot copy missing/multiple" in caplog.text
     document = yaml.safe_load(track.with_suffix(".yml").read_text(encoding="utf-8"))
@@ -320,7 +383,7 @@ def test_missing_or_multiple_media_values_cannot_be_copied_to_scalar_yaml(
 def test_quiet_matching_track_adds_media_file_data_without_prompt(
     track: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    monkeypatch.setattr("builtins.input", lambda prompt: pytest.fail("Unexpected prompt"))
+    monkeypatch.setattr("builtins.input", unexpected_input)
     before_media = track.read_bytes()
     with caplog.at_level(logging.INFO):
         assert merge.merge_track(track, quiet=True)
@@ -349,7 +412,7 @@ def test_existing_media_file_data_is_completed_without_overwriting_values(
         ),
         encoding="utf-8",
     )
-    monkeypatch.setattr("builtins.input", lambda prompt: pytest.fail("Unexpected prompt"))
+    monkeypatch.setattr("builtins.input", unexpected_input)
 
     assert merge.merge_track(track, quiet=True)
 
@@ -367,7 +430,7 @@ def test_existing_media_file_data_is_completed_without_overwriting_values(
 def test_obsolete_fields_removed_without_other_missing_values(
     track: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr("builtins.input", lambda prompt: pytest.fail("Unexpected prompt"))
+    monkeypatch.setattr("builtins.input", unexpected_input)
     assert merge.merge_track(track, quiet=True)
     yaml_path = track.with_suffix(".yml")
     original = yaml_path.read_text(encoding="utf-8")
@@ -393,9 +456,12 @@ def test_duration_uses_media_file_data_and_preserves_existing_snake_case(
         "    artist_path: stale\n"
         "customField: keep-this-too\n",
     ))
-    audio = MagicMock()
-    audio.info.length = 123.5
-    monkeypatch.setattr(merge.mutagen, "File", lambda _path: audio)
+    audio = FakeAudio(FakeAudioInfo(length=123.5))
+
+    def load_audio(_path: Path) -> FakeAudio:
+        return audio
+
+    monkeypatch.setattr(merge.mutagen, "File", load_audio)
     assert merge.merge_track(track, quiet=True)
     data = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))["media_file_data"][0]
     assert data["duration"] == 123.5
@@ -418,7 +484,7 @@ def test_multiple_media_file_entries_are_rejected_without_data_loss(
         encoding="utf-8",
     )
     before = yaml_path.read_bytes()
-    monkeypatch.setattr("builtins.input", lambda prompt: pytest.fail("Unexpected prompt"))
+    monkeypatch.setattr("builtins.input", unexpected_input)
 
     assert not merge.merge_track(track, quiet=True)
 
@@ -433,9 +499,9 @@ def test_merge_cli_recurses_and_quiet_does_not_hide_conflicts(
 ) -> None:
     tags = EasyID3(track)
     tags["title"] = "Different"
-    tags.save(track)
+    save_tags(tags, track)
     monkeypatch.setattr(sys, "argv", ["merge-track-yaml-with-media-file", flag, str(tmp_path), "-q"])
-    monkeypatch.setattr("builtins.input", lambda prompt: "m")
+    monkeypatch.setattr("builtins.input", fixed_input("m"))
     assert merge.main() == 0
     assert "title: Track YAML" in capsys.readouterr().out
     assert compare.compare_track(track, quiet=True)
@@ -447,7 +513,7 @@ def test_excluded_artist_does_not_need_yaml_or_tags(
     monkeypatch.setenv("COPY_MEDIALIB_EXCLUDE_KEYWORDS", "Artist")
     track.with_suffix(".yml").unlink()
     track.write_bytes(b"invalid media")
-    monkeypatch.setattr("builtins.input", lambda prompt: pytest.fail("Unexpected prompt"))
+    monkeypatch.setattr("builtins.input", unexpected_input)
     assert merge.merge_track(track)
 
 
@@ -455,7 +521,7 @@ def test_missing_yaml_reports_error_without_prompt(
     track: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     track.with_suffix(".yml").unlink()
-    monkeypatch.setattr("builtins.input", lambda prompt: pytest.fail("Unexpected prompt"))
+    monkeypatch.setattr("builtins.input", unexpected_input)
     assert not merge.merge_track(track)
     assert "Could not merge" in caplog.text
 
@@ -468,7 +534,7 @@ def test_interruption_keeps_previous_decisions_and_does_not_change_current_field
     tags = EasyID3(track)
     tags["title"] = "Different title"
     tags["album"] = "Different album"
-    tags.save(track)
+    save_tags(tags, track)
     count = 0
 
     def choose(prompt: str) -> str:
@@ -490,9 +556,9 @@ def test_failed_yaml_save_preserves_original_and_cleans_temporary_file(
 ) -> None:
     tags = EasyID3(track)
     tags["title"] = "Different"
-    tags.save(track)
+    save_tags(tags, track)
     before = track.with_suffix(".yml").read_bytes()
-    monkeypatch.setattr("builtins.input", lambda prompt: "m")
+    monkeypatch.setattr("builtins.input", fixed_input("m"))
 
     def fail_replace(source: Path, destination: Path) -> None:
         raise PermissionError("Cannot replace YAML")
@@ -511,7 +577,7 @@ def test_mixed_choices_in_real_cli_preserve_skipped_field(
     tags["title"] = "Different title"
     tags["album"] = "Different album"
     tags["genre"] = "Different genre"
-    tags.save(track)
+    save_tags(tags, track)
     result = subprocess.run(
         [
             sys.executable, "-m",
@@ -542,7 +608,7 @@ def test_collection_environment_is_used_without_directory_argument(
     (data / "Music").mkdir(parents=True)
     (data / "Music" / "Artist").symlink_to(track.parent.parent, target_is_directory=True)
     monkeypatch.setattr(sys, "argv", ["merge-track-yaml-with-media-file", "-q"])
-    monkeypatch.setattr("builtins.input", lambda prompt: pytest.fail("Unexpected prompt"))
+    monkeypatch.setattr("builtins.input", unexpected_input)
     assert merge.main() == 0
     document = yaml.safe_load(track.with_suffix(".yml").read_text(encoding="utf-8"))
     assert document["mediaFileData"][0]["path"] == "/data/Music/Artist/Album [1995]/Track.mp3"
@@ -559,9 +625,9 @@ def test_invalid_collection_root_fails_before_changing_files(
         monkeypatch.setenv("MOONGAS_COLLECTION_ROOTDIR", str(tmp_path / root))
     tags = EasyID3(track)
     tags["title"] = "Different title"
-    tags.save(track)
+    save_tags(tags, track)
     before = (track.read_bytes(), track.with_suffix(".yml").read_bytes())
-    monkeypatch.setattr("builtins.input", lambda prompt: pytest.fail("Unexpected prompt"))
+    monkeypatch.setattr("builtins.input", unexpected_input)
 
     assert not merge.merge_track(track)
 
@@ -584,9 +650,9 @@ def test_failed_media_save_reports_error(
 ) -> None:
     tags = EasyID3(track)
     tags["title"] = "Different"
-    tags.save(track)
+    save_tags(tags, track)
     before = track.read_bytes()
-    monkeypatch.setattr("builtins.input", lambda prompt: "y")
+    monkeypatch.setattr("builtins.input", fixed_input("y"))
 
     def fail_save(*args: object, **kwargs: object) -> None:
         raise PermissionError("Cannot save media")

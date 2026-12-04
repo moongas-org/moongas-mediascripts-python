@@ -2,8 +2,10 @@ import json
 import logging
 import shlex
 import sys
+from collections.abc import Iterator, Mapping
 from io import BytesIO
 from pathlib import Path
+from typing import Protocol, cast
 from unittest.mock import MagicMock
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlsplit
@@ -12,19 +14,59 @@ from urllib.request import Request
 import pytest
 
 from mediascripts.common.yaml import create_yaml
-from mediascripts.acoustid import acoustid, musicbrainz
+from mediascripts.acoustid import (
+    acoustid,
+    fill_acoustid_results_with_musicbrainz_recordings,
+)
+from mediascripts.acoustid.recording_yaml import is_list, is_mapping
+from mediascripts.track.track_yaml.track_yaml_common import TextWriter
+
+
+class Yaml(Protocol):
+    def load(self, stream: str) -> object: ...
+    def dump(self, data: Mapping[str, object], stream: TextWriter) -> None: ...
+
+
+def load_document(text: str) -> dict[str, object]:
+    document = cast(Yaml, create_yaml(typ="safe")).load(text)
+    assert is_mapping(document)
+    return document
+
+
+def document_recordings(document: dict[str, object]) -> list[dict[str, object]]:
+    media_files = document["mediaFileData"]
+    assert is_list(media_files)
+    media_file = media_files[0]
+    assert is_mapping(media_file)
+    data = media_file["acoustidData"]
+    assert is_mapping(data)
+    results = data["results"]
+    assert is_list(results)
+    recordings: list[dict[str, object]] = []
+    for result in results:
+        assert is_mapping(result)
+        entries = result["recordings"]
+        assert is_list(entries)
+        for recording in entries:
+            assert is_mapping(recording)
+            recordings.append(recording)
+    return recordings
 
 REC_1 = "0c652621-96d6-46bb-a886-b277b87bafd4"
 REC_2 = "30cd7bd2-ac63-4dd7-a745-864d298f34cf"
 
 
 @pytest.mark.parametrize("dry_run", [False, True])
-def test_unparseable_track_recovers_backup_and_reprocesses(track: Path, http_mock: MagicMock, dry_run: bool) -> None:
+def test_unparseable_track_recovers_backup_and_reprocesses(
+    track: Path, http_mock: MagicMock, dry_run: bool
+) -> None:
     backup = track.with_name(track.name + ".bak")
     backup.write_text(TRACK)
     broken = TRACK.replace("isrcs: []", "isrcs: *undefined")
     track.write_text(broken)
-    assert musicbrainz.run(specific_file=track, dry_run=dry_run)
+    assert fill_acoustid_results_with_musicbrainz_recordings.run(
+        specific_file=track, dry_run=dry_run
+    )
     assert http_mock.call_count == 2
     if dry_run:
         assert track.read_text() == broken
@@ -34,29 +76,39 @@ def test_unparseable_track_recovers_backup_and_reprocesses(track: Path, http_moc
         assert backup.read_text() == TRACK
 
 
-def test_malformed_scalar_isrcs_are_looked_up(track: Path, http_mock: MagicMock) -> None:
+def test_malformed_scalar_isrcs_are_looked_up(
+    track: Path, http_mock: MagicMock
+) -> None:
     track.write_text(TRACK.replace("isrcs: []", 'isrcs: "*id001"'))
-    assert musicbrainz.run(specific_file=track)
+    assert fill_acoustid_results_with_musicbrainz_recordings.run(specific_file=track)
     assert recordings(track)[0]["isrcs"] == ["GBARL9200074", "USBM10255392"]
 
 
-def test_invalid_id_still_allows_isrc_format_repair(track: Path, http_mock: MagicMock) -> None:
-    track.write_text(TRACK.replace(REC_1, "invalid-one").replace(REC_2, "invalid-two").replace("isrcs: []", 'isrcs: "*id001"'))
-    assert musicbrainz.run(specific_file=track)
+def test_invalid_id_still_allows_isrc_format_repair(
+    track: Path, http_mock: MagicMock
+) -> None:
+    track.write_text(
+        TRACK.replace(REC_1, "invalid-one")
+        .replace(REC_2, "invalid-two")
+        .replace("isrcs: []", 'isrcs: "*id001"')
+    )
+    assert fill_acoustid_results_with_musicbrainz_recordings.run(specific_file=track)
     http_mock.assert_not_called()
     assert recordings(track)[0]["isrcs"] == []
 
 
-def test_populated_unquoted_isrcs_are_left_unchanged(track: Path, http_mock: MagicMock) -> None:
-    yaml = create_yaml()
+def test_populated_unquoted_isrcs_are_left_unchanged(
+    track: Path, http_mock: MagicMock
+) -> None:
+    yaml = cast(Yaml, create_yaml())
     data = yaml.load(track.read_text())
-    for result in data["mediaFileData"][0]["acoustidData"]["results"]:
-        for recording in result["recordings"]:
-            recording["isrcs"] = ["USSM18500120"]
+    assert is_mapping(data)
+    for recording in document_recordings(data):
+        recording["isrcs"] = ["USSM18500120"]
     with track.open("w") as output:
         yaml.dump(data, output)
     original = track.read_text()
-    assert musicbrainz.run(specific_file=track)
+    assert fill_acoustid_results_with_musicbrainz_recordings.run(specific_file=track)
     http_mock.assert_not_called()
     assert track.read_text() == original
     assert not track.with_name(track.name + ".bak").exists()
@@ -102,7 +154,7 @@ DETAILS: dict[str, dict[str, object]] = {
         "length": 260000,
     },
 }
-SAVED_1 = {
+SAVED_1: dict[str, object] = {
     "id": REC_1,
     "title": "Walking on Broken Glass",
     "length": 252000,
@@ -111,7 +163,7 @@ SAVED_1 = {
     "firstReleaseDate": "1992",
     "isrcs": ["GBARL9200074", "USBM10255392"],
 }
-SAVED_2 = {
+SAVED_2: dict[str, object] = {
     "id": REC_2,
     "title": "Walking on Broken Glass",
     "length": 260000,
@@ -132,19 +184,24 @@ def respond(request: Request, timeout: float) -> HttpResponse:
 
 
 def recordings(path: Path) -> list[dict[str, object]]:
-    data = create_yaml(typ="safe").load(path.read_text())["mediaFileData"][0]["acoustidData"]
-    return [recording for result in data["results"] for recording in result["recordings"]]
+    return document_recordings(load_document(path.read_text()))
 
 
 @pytest.fixture(autouse=True)
 def isolate_proposals(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    create_directory = musicbrainz.tempfile.mkdtemp
+    create_directory = (
+        fill_acoustid_results_with_musicbrainz_recordings.tempfile.mkdtemp
+    )
 
     def make_directory(*, prefix: str, dir: str) -> str:
         assert dir == "/tmp"
         return create_directory(prefix=prefix, dir=tmp_path)
 
-    monkeypatch.setattr(musicbrainz.tempfile, "mkdtemp", make_directory)
+    monkeypatch.setattr(
+        fill_acoustid_results_with_musicbrainz_recordings.tempfile,
+        "mkdtemp",
+        make_directory,
+    )
 
 
 @pytest.fixture
@@ -157,22 +214,36 @@ def track(tmp_path: Path) -> Path:
 @pytest.fixture
 def http_mock(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     mock = MagicMock(side_effect=respond)
-    monkeypatch.setattr(musicbrainz, "urlopen", mock)
-    monkeypatch.setattr(musicbrainz.time, "sleep", MagicMock())
+    monkeypatch.setattr(
+        fill_acoustid_results_with_musicbrainz_recordings, "urlopen", mock
+    )
+    monkeypatch.setattr(
+        fill_acoustid_results_with_musicbrainz_recordings.time, "sleep", MagicMock()
+    )
     return mock
 
 
 def test_lookup_fills_recordings_and_dedupes_requests(
-    track: Path, http_mock: MagicMock, capsys: pytest.CaptureFixture[str], caplog: pytest.LogCaptureFixture
+    track: Path,
+    http_mock: MagicMock,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     with caplog.at_level(logging.INFO):
-        assert musicbrainz.run(specific_file=track)
+        assert fill_acoustid_results_with_musicbrainz_recordings.run(
+            specific_file=track
+        )
     assert http_mock.call_count == 2
     request: Request = http_mock.call_args_list[0].args[0]
     url = urlsplit(request.full_url)
-    assert f"{url.scheme}://{url.netloc}{url.path}" == musicbrainz.RECORDING_URL + REC_1
+    assert (
+        f"{url.scheme}://{url.netloc}{url.path}"
+        == fill_acoustid_results_with_musicbrainz_recordings.RECORDING_URL + REC_1
+    )
     assert parse_qs(url.query) == {"inc": ["isrcs"], "fmt": ["json"]}
-    assert "moongas-mediascripts" in request.get_header("User-agent")
+    user_agent = request.get_header("User-agent")
+    assert isinstance(user_agent, str)
+    assert "moongas-mediascripts" in user_agent
     assert http_mock.call_args_list[0].kwargs["timeout"] == 30
     first, second, third = recordings(track)
     assert first == SAVED_1
@@ -183,29 +254,47 @@ def test_lookup_fills_recordings_and_dedupes_requests(
     assert text.count("- GBARL9200074") == 2
     assert text.count("- USBM10255392") == 2
     assert text.startswith("# preserve me\n")
-    assert "path: /music/existing.flac" in text and "fingerprint: AQADtE-example" in text
+    assert (
+        "path: /music/existing.flac" in text and "fingerprint: AQADtE-example" in text
+    )
     backup = track.with_name(track.name + ".bak")
     assert backup.read_text() == TRACK
-    assert capsys.readouterr().out.strip() == shlex.join(["meld", str(backup.resolve()), str(track.resolve())])
+    assert capsys.readouterr().out.strip() == shlex.join(
+        ["meld", str(backup.resolve()), str(track.resolve())]
+    )
     assert "MusicBrainz request: GET" in caplog.text
     assert '"title": "Walking on Broken Glass"' in caplog.text
     assert "Using MusicBrainz result already fetched" in caplog.text
 
 
-def test_saved_result_loads_with_mediascan_schema(track: Path, http_mock: MagicMock) -> None:
+def test_saved_result_loads_with_mediascan_schema(
+    track: Path, http_mock: MagicMock
+) -> None:
     from mediascan.types.track.track_yaml_file_loader import load_track_yaml_file
 
-    assert musicbrainz.run(specific_file=track)
+    assert fill_acoustid_results_with_musicbrainz_recordings.run(specific_file=track)
     loaded = load_track_yaml_file(track)
     assert loaded.mediafile_data is not None
     data = loaded.mediafile_data[0].acoustid_data
     assert data is not None
     recording = data.results[0].recordings[0]
-    assert (recording.id, recording.title, recording.length) == (REC_1, "Walking on Broken Glass", 252000)
-    assert (recording.video, recording.disambiguation, recording.first_release_date) == (False, "", "1992")
+    assert (recording.id, recording.title, recording.length) == (
+        REC_1,
+        "Walking on Broken Glass",
+        252000,
+    )
+    assert (
+        recording.video,
+        recording.disambiguation,
+        recording.first_release_date,
+    ) == (False, "", "1992")
     assert recording.isrcs == ["GBARL9200074", "USBM10255392"]
     live = data.results[0].recordings[1]
-    assert (live.video, live.disambiguation, live.first_release_date) == (True, "live", "1992-06-01")
+    assert (live.video, live.disambiguation, live.first_release_date) == (
+        True,
+        "live",
+        "1992-06-01",
+    )
 
 
 def test_acoustid_then_musicbrainz_loads_with_mediascan_schema(
@@ -214,11 +303,21 @@ def test_acoustid_then_musicbrainz_loads_with_mediascan_schema(
     from mediascan.types.track.track_yaml_file_loader import load_track_yaml_file
 
     path = tmp_path / "02 - Fresh.yml"
-    path.write_text(CORE + "mediaFileData:\n  - fpcalcData: {duration: 252, fingerprint: AQADtE-example}\n")
-    response = {"status": "ok", "results": [{"id": "match-1", "score": 0.9, "recordings": [{"id": REC_1}]}]}
-    monkeypatch.setattr(acoustid, "urlopen", MagicMock(return_value=HttpResponse(json.dumps(response).encode())))
+    path.write_text(
+        CORE
+        + "mediaFileData:\n  - fpcalcData: {duration: 252, fingerprint: AQADtE-example}\n"
+    )
+    response: dict[str, object] = {
+        "status": "ok",
+        "results": [{"id": "match-1", "score": 0.9, "recordings": [{"id": REC_1}]}],
+    }
+    monkeypatch.setattr(
+        acoustid,
+        "urlopen",
+        MagicMock(return_value=HttpResponse(json.dumps(response).encode())),
+    )
     assert acoustid.run("key", specific_file=path)
-    assert musicbrainz.run(specific_file=path)
+    assert fill_acoustid_results_with_musicbrainz_recordings.run(specific_file=path)
     loaded = load_track_yaml_file(path)
     assert loaded.mediafile_data is not None
     data = loaded.mediafile_data[0].acoustid_data
@@ -226,72 +325,97 @@ def test_acoustid_then_musicbrainz_loads_with_mediascan_schema(
     assert data.results[0].recordings[0].title == "Walking on Broken Glass"
 
 
-def test_dry_run_writes_proposal_only(track: Path, http_mock: MagicMock, capsys: pytest.CaptureFixture[str]) -> None:
-    assert musicbrainz.run(specific_file=track, dry_run=True)
+def test_dry_run_writes_proposal_only(
+    track: Path, http_mock: MagicMock, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert fill_acoustid_results_with_musicbrainz_recordings.run(
+        specific_file=track, dry_run=True
+    )
     assert http_mock.call_count == 2
     assert track.read_text() == TRACK
     assert not track.with_name(track.name + ".bak").exists()
     (proposal,) = track.parent.glob("musicbrainz-proposal-*/01 - Track.yml")
     assert recordings(proposal)[0]["title"] == "Walking on Broken Glass"
-    assert capsys.readouterr().out.strip() == shlex.join(["meld", str(track.resolve()), str(proposal)])
+    assert capsys.readouterr().out.strip() == shlex.join(
+        ["meld", str(track.resolve()), str(proposal)]
+    )
 
 
 def test_recordings_with_isrcs_are_skipped_without_force(
     track: Path, http_mock: MagicMock, caplog: pytest.LogCaptureFixture
 ) -> None:
-    assert musicbrainz.run(specific_file=track)
+    assert fill_acoustid_results_with_musicbrainz_recordings.run(specific_file=track)
     http_mock.reset_mock()
     filled = track.read_text()
     with caplog.at_level(logging.INFO):
-        assert musicbrainz.run(specific_file=track)
+        assert fill_acoustid_results_with_musicbrainz_recordings.run(
+            specific_file=track
+        )
     # REC_2 has no ISRCs in MusicBrainz, so it is checked again; REC_1 is skipped.
-    assert [call.args[0].full_url.split("?")[0].rsplit("/", 1)[-1] for call in http_mock.call_args_list] == [REC_2]
+    assert [
+        call.args[0].full_url.split("?")[0].rsplit("/", 1)[-1]
+        for call in http_mock.call_args_list
+    ] == [REC_2]
     assert track.read_text() == filled
     assert "2 recording(s) already have ISRCs" in caplog.text
 
 
 def test_force_looks_up_every_recording(track: Path, http_mock: MagicMock) -> None:
     track.write_text(TRACK.replace("isrcs: []", "isrcs: [OLD]"))
-    assert musicbrainz.run(specific_file=track, force=True)
+    assert fill_acoustid_results_with_musicbrainz_recordings.run(
+        specific_file=track, force=True
+    )
     assert http_mock.call_count == 2
     assert recordings(track)[0]["isrcs"] == ["GBARL9200074", "USBM10255392"]
 
 
-def test_fully_populated_track_does_not_count(track: Path, http_mock: MagicMock) -> None:
+def test_fully_populated_track_does_not_count(
+    track: Path, http_mock: MagicMock
+) -> None:
     done = track.with_name("00 - Done.yml")
     done.write_text(
         CORE
         + "mediaFileData:\n  - acoustidData:\n      status: ok\n      results:\n        - id: m\n          score: 1\n          recordings:\n"
         + f"            - {{id: {REC_1}, isrcs: [X]}}\n"
     )
-    assert musicbrainz.run(specific_dir=track.parent, count=1)
+    assert fill_acoustid_results_with_musicbrainz_recordings.run(
+        specific_dir=track.parent, count=1
+    )
     assert http_mock.call_count == 2
     assert recordings(track)[0]["title"] == "Walking on Broken Glass"
 
 
-def test_missing_acoustid_data_warns(tmp_path: Path, http_mock: MagicMock, caplog: pytest.LogCaptureFixture) -> None:
+def test_missing_acoustid_data_warns(
+    tmp_path: Path, http_mock: MagicMock, caplog: pytest.LogCaptureFixture
+) -> None:
     path = tmp_path / "01.yml"
-    path.write_text(CORE + "mediaFileData:\n  - path: /music/example.flac\n    acoustidData: {}\n")
-    assert musicbrainz.run(specific_file=path)
+    path.write_text(
+        CORE + "mediaFileData:\n  - path: /music/example.flac\n    acoustidData: {}\n"
+    )
+    assert fill_acoustid_results_with_musicbrainz_recordings.run(specific_file=path)
     http_mock.assert_not_called()
     assert "run acoustid first" in caplog.text
 
 
-def test_invalid_recording_ids_are_skipped(track: Path, http_mock: MagicMock, caplog: pytest.LogCaptureFixture) -> None:
+def test_invalid_recording_ids_are_skipped(
+    track: Path, http_mock: MagicMock, caplog: pytest.LogCaptureFixture
+) -> None:
     track.write_text(TRACK.replace(REC_2, "../../evil?x=1"))
-    assert musicbrainz.run(specific_file=track)
+    assert fill_acoustid_results_with_musicbrainz_recordings.run(specific_file=track)
     assert all(REC_1 in call.args[0].full_url for call in http_mock.call_args_list)
     assert "invalid MusicBrainz recording ID" in caplog.text
 
 
-def test_not_found_recording_is_left_unchanged(track: Path, http_mock: MagicMock, caplog: pytest.LogCaptureFixture) -> None:
+def test_not_found_recording_is_left_unchanged(
+    track: Path, http_mock: MagicMock, caplog: pytest.LogCaptureFixture
+) -> None:
     def respond_missing(request: Request, timeout: float) -> HttpResponse:
         if REC_2 in request.full_url:
             raise HTTPError(request.full_url, 404, "Not Found", None, BytesIO(b'{"error": "Not Found"}'))  # type: ignore[arg-type]
         return respond(request, timeout)
 
     http_mock.side_effect = respond_missing
-    assert musicbrainz.run(specific_file=track)
+    assert fill_acoustid_results_with_musicbrainz_recordings.run(specific_file=track)
     first, second, _ = recordings(track)
     assert first["title"] == "Walking on Broken Glass"
     assert second == {"id": REC_2}
@@ -305,9 +429,13 @@ def test_not_found_recording_is_left_unchanged(track: Path, http_mock: MagicMock
         URLError("offline"),
     ],
 )
-def test_request_errors_fail_without_saving(track: Path, http_mock: MagicMock, error: Exception) -> None:
+def test_request_errors_fail_without_saving(
+    track: Path, http_mock: MagicMock, error: Exception
+) -> None:
     http_mock.side_effect = error
-    assert not musicbrainz.run(specific_file=track)
+    assert not fill_acoustid_results_with_musicbrainz_recordings.run(
+        specific_file=track
+    )
     assert track.read_text() == TRACK
 
 
@@ -326,18 +454,33 @@ def test_request_errors_fail_without_saving(track: Path, http_mock: MagicMock, e
         "not json",
     ],
 )
-def test_invalid_responses_never_save(track: Path, http_mock: MagicMock, body: str) -> None:
+def test_invalid_responses_never_save(
+    track: Path, http_mock: MagicMock, body: str
+) -> None:
     http_mock.side_effect = None
     http_mock.return_value = HttpResponse(body.encode())
-    assert not musicbrainz.run(specific_file=track)
+    assert not fill_acoustid_results_with_musicbrainz_recordings.run(
+        specific_file=track
+    )
     assert track.read_text() == TRACK
 
 
-def test_missing_and_null_fields_are_stored_as_null(track: Path, http_mock: MagicMock) -> None:
-    http_mock.side_effect = lambda request, timeout: HttpResponse(
-        json.dumps({"id": REC_1 if REC_1 in request.full_url else REC_2, "title": "T", "length": None}).encode()
-    )
-    assert musicbrainz.run(specific_file=track)
+def test_missing_and_null_fields_are_stored_as_null(
+    track: Path, http_mock: MagicMock
+) -> None:
+    def respond_null_fields(request: Request, timeout: float) -> HttpResponse:
+        return HttpResponse(
+            json.dumps(
+                {
+                    "id": REC_1 if REC_1 in request.full_url else REC_2,
+                    "title": "T",
+                    "length": None,
+                }
+            ).encode()
+        )
+
+    http_mock.side_effect = respond_null_fields
+    assert fill_acoustid_results_with_musicbrainz_recordings.run(specific_file=track)
     assert recordings(track)[0] == {
         "id": REC_1,
         "title": "T",
@@ -352,47 +495,67 @@ def test_missing_and_null_fields_are_stored_as_null(track: Path, http_mock: Magi
 def test_every_field_except_id_is_replaced(track: Path, http_mock: MagicMock) -> None:
     stale = "title: Old, length: 1, video: true, disambiguation: old, firstReleaseDate: '1900', isrcs: [], extra: kept"
     track.write_text(TRACK.replace(f"- id: {REC_2}\n", f"- {{id: {REC_2}, {stale}}}\n"))
-    assert musicbrainz.run(specific_file=track)
+    assert fill_acoustid_results_with_musicbrainz_recordings.run(specific_file=track)
     assert recordings(track)[1] == {**SAVED_2, "extra": "kept"}
 
 
-def test_merged_recording_keeps_requested_id(track: Path, http_mock: MagicMock, caplog: pytest.LogCaptureFixture) -> None:
-    http_mock.side_effect = lambda request, timeout: HttpResponse(json.dumps({**DETAILS[REC_1], "id": REC_2}).encode())
-    assert musicbrainz.run(specific_file=track)
+def test_merged_recording_keeps_requested_id(
+    track: Path, http_mock: MagicMock, caplog: pytest.LogCaptureFixture
+) -> None:
+    def respond_merged(request: Request, timeout: float) -> HttpResponse:
+        return HttpResponse(json.dumps({**DETAILS[REC_1], "id": REC_2}).encode())
+
+    http_mock.side_effect = respond_merged
+    assert fill_acoustid_results_with_musicbrainz_recordings.run(specific_file=track)
     assert [recording["id"] for recording in recordings(track)] == [REC_1, REC_2, REC_1]
     assert "resolved to" in caplog.text
 
 
 def test_requests_are_rate_limited(
-    track: Path, http_mock: MagicMock, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    track: Path,
+    http_mock: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    monkeypatch.setattr(musicbrainz.time, "monotonic", MagicMock(side_effect=[10, 10.25, 12]))
+    monkeypatch.setattr(
+        fill_acoustid_results_with_musicbrainz_recordings.time,
+        "monotonic",
+        MagicMock(side_effect=[10, 10.25, 12]),
+    )
     with caplog.at_level(logging.INFO):
-        assert musicbrainz.run(specific_file=track, sleep=2)
-    assert musicbrainz.time.sleep.call_args.args[0] == pytest.approx(1.75)
+        assert fill_acoustid_results_with_musicbrainz_recordings.run(
+            specific_file=track, sleep=2
+        )
+    assert cast(MagicMock, fill_acoustid_results_with_musicbrainz_recordings.time.sleep).call_args.args[
+        0
+    ] == pytest.approx(1.75)
     assert "Sleeping 1.750 second(s) before next MusicBrainz request" in caplog.text
 
 
 def test_default_sleep_meets_musicbrainz_limit() -> None:
-    assert musicbrainz.MIN_SLEEP >= 1
+    assert fill_acoustid_results_with_musicbrainz_recordings.MIN_SLEEP >= 1
 
 
 def test_offline_prints_unique_urls_without_requests(
     track: Path, http_mock: MagicMock, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert musicbrainz.run(specific_file=track, dry_run=True, offline=True)
+    assert fill_acoustid_results_with_musicbrainz_recordings.run(
+        specific_file=track, dry_run=True, offline=True
+    )
     http_mock.assert_not_called()
     assert track.read_text() == TRACK
     assert capsys.readouterr().out.splitlines() == [
-        f"{musicbrainz.RECORDING_URL}{REC_1}?inc=isrcs&fmt=json",
-        f"{musicbrainz.RECORDING_URL}{REC_2}?inc=isrcs&fmt=json",
+        f"{fill_acoustid_results_with_musicbrainz_recordings.RECORDING_URL}{REC_1}?inc=isrcs&fmt=json",
+        f"{fill_acoustid_results_with_musicbrainz_recordings.RECORDING_URL}{REC_2}?inc=isrcs&fmt=json",
     ]
 
 
 @pytest.mark.parametrize("kwargs", [{"offline": True}, {"sleep": 0.5}, {"count": -1}])
-def test_run_rejects_invalid_options(track: Path, http_mock: MagicMock, kwargs: dict[str, object]) -> None:
+def test_run_rejects_invalid_options(
+    track: Path, http_mock: MagicMock, kwargs: dict[str, object]
+) -> None:
     with pytest.raises(ValueError):
-        musicbrainz.run(specific_file=track, **kwargs)  # type: ignore[arg-type]
+        fill_acoustid_results_with_musicbrainz_recordings.run(specific_file=track, **kwargs)  # type: ignore[arg-type]
     http_mock.assert_not_called()
 
 
@@ -402,7 +565,9 @@ def test_changed_source_is_not_overwritten(track: Path, http_mock: MagicMock) ->
         return respond(request, timeout)
 
     http_mock.side_effect = edit_then_respond
-    assert not musicbrainz.run(specific_file=track)
+    assert not fill_acoustid_results_with_musicbrainz_recordings.run(
+        specific_file=track
+    )
     assert track.read_text() == TRACK + "# concurrently edited\n"
 
 
@@ -416,42 +581,77 @@ def test_changed_source_is_not_overwritten(track: Path, http_mock: MagicMock) ->
         ["--offline"],
     ],
 )
-def test_invalid_cli_arguments(monkeypatch: pytest.MonkeyPatch, arguments: list[str]) -> None:
+def test_invalid_cli_arguments(
+    monkeypatch: pytest.MonkeyPatch, arguments: list[str]
+) -> None:
     monkeypatch.setattr(sys, "argv", ["musicbrainz", *arguments])
     with pytest.raises(SystemExit) as error:
-        musicbrainz.main()
+        fill_acoustid_results_with_musicbrainz_recordings.main()
     assert error.value.code == 2
 
 
-def test_cli_dry_run_offline(track: Path, monkeypatch: pytest.MonkeyPatch, http_mock: MagicMock) -> None:
-    monkeypatch.setattr(sys, "argv", ["musicbrainz", "--file", str(track), "-n", "--offline", "-c", "1", "--force"])
-    assert musicbrainz.main() == 0
+def test_cli_dry_run_offline(
+    track: Path, monkeypatch: pytest.MonkeyPatch, http_mock: MagicMock
+) -> None:
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["musicbrainz", "--file", str(track), "-n", "--offline", "-c", "1", "--force"],
+    )
+    assert fill_acoustid_results_with_musicbrainz_recordings.main() == 0
     http_mock.assert_not_called()
 
 
 @pytest.mark.parametrize("overwrite", [False, True])
 @pytest.mark.parametrize("reverse", [False, True])
-def test_cli_passes_options(track: Path, monkeypatch: pytest.MonkeyPatch, overwrite: bool, reverse: bool) -> None:
+def test_cli_passes_options(
+    track: Path, monkeypatch: pytest.MonkeyPatch, overwrite: bool, reverse: bool
+) -> None:
     run = MagicMock(return_value=True)
-    monkeypatch.setattr(musicbrainz, "run", run)
+    monkeypatch.setattr(fill_acoustid_results_with_musicbrainz_recordings, "run", run)
     monkeypatch.setattr(
         sys,
         "argv",
-        ["musicbrainz", "--file", str(track), "-n", "--force", "--sleep", "2",
-         *(["--overwrite"] if overwrite else []), *(["--reverse"] if reverse else [])],
+        [
+            "musicbrainz",
+            "--file",
+            str(track),
+            "-n",
+            "--force",
+            "--sleep",
+            "2",
+            *(["--overwrite"] if overwrite else []),
+            *(["--reverse"] if reverse else []),
+        ],
     )
-    assert musicbrainz.main() == 0
-    assert run.call_args.args == (track, None, None, True, True, 2.0, False, overwrite, reverse)
+    assert fill_acoustid_results_with_musicbrainz_recordings.main() == 0
+    assert run.call_args.args == (
+        track,
+        None,
+        None,
+        True,
+        True,
+        2.0,
+        False,
+        overwrite,
+        reverse,
+    )
 
 
 @pytest.mark.parametrize("collection", [False, True])
 @pytest.mark.parametrize("count", [None, 1])
 def test_reverse_traverses_files_in_exact_opposite_order(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, http_mock: MagicMock,
-    capsys: pytest.CaptureFixture[str], collection: bool, count: int | None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    http_mock: MagicMock,
+    capsys: pytest.CaptureFixture[str],
+    collection: bool,
+    count: int | None,
 ) -> None:
     root = tmp_path / "data"
-    for index, name in enumerate(["z-album/02.yml", "z-album/01.yaml", "a-album/01.yml"]):
+    for index, name in enumerate(
+        ["z-album/02.yml", "z-album/01.yaml", "a-album/01.yml"]
+    ):
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         recording_id = f"00000000-0000-0000-0000-{index:012d}"
@@ -461,11 +661,15 @@ def test_reverse_traverses_files_in_exact_opposite_order(
     (root / "artist.yml").write_text(TRACK)
     monkeypatch.setenv("MOONGAS_COLLECTION_ROOTDIR", str(tmp_path))
     specific_dir = None if collection else root
-    assert musicbrainz.run(specific_dir=specific_dir, dry_run=True, offline=True)
+    assert fill_acoustid_results_with_musicbrainz_recordings.run(
+        specific_dir=specific_dir, dry_run=True, offline=True
+    )
     normal = capsys.readouterr().out.splitlines()
     assert len(normal) == 3
     originals = {path: path.read_text() for path in root.rglob("*") if path.is_file()}
-    assert musicbrainz.run(specific_dir=specific_dir, dry_run=True, offline=True, reverse=True, count=count)
+    assert fill_acoustid_results_with_musicbrainz_recordings.run(
+        specific_dir=specific_dir, dry_run=True, offline=True, reverse=True, count=count
+    )
     expected = list(reversed(normal))
     assert capsys.readouterr().out.splitlines() == expected[:count]
     assert all(path.read_text() == content for path, content in originals.items())
@@ -473,23 +677,31 @@ def test_reverse_traverses_files_in_exact_opposite_order(
 
 
 def test_reverse_single_file_preserves_recording_order(
-    track: Path, http_mock: MagicMock, capsys: pytest.CaptureFixture[str],
+    track: Path,
+    http_mock: MagicMock,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    assert musicbrainz.run(specific_file=track, dry_run=True, offline=True, reverse=True)
+    assert fill_acoustid_results_with_musicbrainz_recordings.run(
+        specific_file=track, dry_run=True, offline=True, reverse=True
+    )
     assert capsys.readouterr().out.splitlines() == [
-        musicbrainz.build_request(REC_1).full_url,
-        musicbrainz.build_request(REC_2).full_url,
+        fill_acoustid_results_with_musicbrainz_recordings.build_request(REC_1).full_url,
+        fill_acoustid_results_with_musicbrainz_recordings.build_request(REC_2).full_url,
     ]
     http_mock.assert_not_called()
 
 
-def test_reverse_count_zero_does_not_enumerate_files(monkeypatch: pytest.MonkeyPatch) -> None:
-    def paths(specific_file: Path | None, specific_dir: Path | None):
+def test_reverse_count_zero_does_not_enumerate_files(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def paths(specific_file: Path | None, specific_dir: Path | None) -> Iterator[Path]:
         raise AssertionError("count=0 must not enumerate files")
         yield Path("unused")
 
-    monkeypatch.setattr(musicbrainz, "track_files", paths)
-    assert musicbrainz.run(count=0, reverse=True)
+    monkeypatch.setattr(
+        fill_acoustid_results_with_musicbrainz_recordings, "track_files", paths
+    )
+    assert fill_acoustid_results_with_musicbrainz_recordings.run(count=0, reverse=True)
 
 
 @pytest.mark.parametrize("dry_run", [False, True])
@@ -502,14 +714,15 @@ def test_overwrite_unchanged_musicbrainz_results(
     capsys: pytest.CaptureFixture[str],
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    data = create_yaml(typ="safe").load(TRACK)
-    for result in data["mediaFileData"][0]["acoustidData"]["results"]:
-        for recording in result["recordings"]:
-            recording.update(SAVED_1 if recording["id"] == REC_1 else SAVED_2)
+    data = load_document(TRACK)
+    for recording in document_recordings(data):
+        recording.update(SAVED_1 if recording["id"] == REC_1 else SAVED_2)
     original = json.dumps(data)
     track.write_text(original)
     with caplog.at_level(logging.INFO):
-        assert musicbrainz.run(specific_file=track, force=True, overwrite=overwrite, dry_run=dry_run)
+        assert fill_acoustid_results_with_musicbrainz_recordings.run(
+            specific_file=track, force=True, overwrite=overwrite, dry_run=dry_run
+        )
     assert http_mock.call_count == 2
     backup = track.with_name(track.name + ".bak")
     if overwrite:
@@ -522,10 +735,12 @@ def test_overwrite_unchanged_musicbrainz_results(
             assert backup.read_text() == original
         text = output.read_text()
         assert '"GBARL9200074"' not in text
-        assert create_yaml(typ="safe").load(text) == data
+        assert load_document(text) == data
         assert "&id" not in text and "*id" not in text
         assert capsys.readouterr().out.startswith("meld ")
-        assert "--overwrite requested despite unchanged recording details" in caplog.text
+        assert (
+            "--overwrite requested despite unchanged recording details" in caplog.text
+        )
         assert "Diff command: meld " in caplog.text
     else:
         assert track.read_text() == original
@@ -536,7 +751,10 @@ def test_overwrite_unchanged_musicbrainz_results(
 
 
 def test_interrupted_track_logs_pending_updates_without_saving(
-    track: Path, http_mock: MagicMock, caplog: pytest.LogCaptureFixture, capsys: pytest.CaptureFixture[str]
+    track: Path,
+    http_mock: MagicMock,
+    caplog: pytest.LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     def interrupt_second(request: Request, timeout: float) -> HttpResponse:
         if REC_2 in request.full_url:
@@ -545,7 +763,9 @@ def test_interrupted_track_logs_pending_updates_without_saving(
 
     http_mock.side_effect = interrupt_second
     with caplog.at_level(logging.INFO), pytest.raises(KeyboardInterrupt):
-        musicbrainz.run(specific_file=track, force=True, overwrite=True)
+        fill_acoustid_results_with_musicbrainz_recordings.run(
+            specific_file=track, force=True, overwrite=True
+        )
     assert track.read_text() == TRACK
     assert not track.with_name(track.name + ".bak").exists()
     assert capsys.readouterr().out == ""
@@ -558,11 +778,12 @@ def test_interrupted_track_logs_pending_updates_without_saving(
 
 
 @pytest.mark.parametrize("mode", ["skipped", "offline", "failed", "not_found"])
-def test_overwrite_requires_successful_musicbrainz_lookup(track: Path, http_mock: MagicMock, mode: str) -> None:
-    data = create_yaml(typ="safe").load(TRACK)
-    for result in data["mediaFileData"][0]["acoustidData"]["results"]:
-        for recording in result["recordings"]:
-            recording.update(SAVED_1)
+def test_overwrite_requires_successful_musicbrainz_lookup(
+    track: Path, http_mock: MagicMock, mode: str
+) -> None:
+    data = load_document(TRACK)
+    for recording in document_recordings(data):
+        recording.update(SAVED_1)
     original = json.dumps(data)
     track.write_text(original)
     if mode == "failed":
@@ -573,16 +794,22 @@ def test_overwrite_requires_successful_musicbrainz_lookup(track: Path, http_mock
             raise HTTPError(request.full_url, 404, "Not Found", None, BytesIO(b"{}"))  # type: ignore[arg-type]
 
         http_mock.side_effect = not_found
-    assert musicbrainz.run(
-        specific_file=track, force=mode != "skipped", overwrite=True, dry_run=mode == "offline", offline=mode == "offline"
+    assert fill_acoustid_results_with_musicbrainz_recordings.run(
+        specific_file=track,
+        force=mode != "skipped",
+        overwrite=True,
+        dry_run=mode == "offline",
+        offline=mode == "offline",
     ) == (mode != "failed")
     assert track.read_text() == original
     assert not track.with_name(track.name + ".bak").exists()
     assert not list(track.parent.glob("musicbrainz-proposal-*"))
 
 
-def test_extra_sleep_grows_on_503_and_shrinks_on_2xx(caplog: pytest.LogCaptureFixture) -> None:
-    extra = musicbrainz.ExtraSleep()
+def test_extra_sleep_grows_on_503_and_shrinks_on_2xx(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    extra = fill_acoustid_results_with_musicbrainz_recordings.ExtraSleep()
     with caplog.at_level(logging.INFO):
         extra.record(200)
         assert extra.seconds == 0
@@ -603,9 +830,17 @@ def test_extra_sleep_grows_on_503_and_shrinks_on_2xx(caplog: pytest.LogCaptureFi
 
 
 def test_503_increases_sleep_for_later_requests(
-    tmp_path: Path, http_mock: MagicMock, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    tmp_path: Path,
+    http_mock: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    ids = [REC_1, REC_2, "11111111-2222-3333-4444-555555555555", "66666666-7777-8888-9999-000000000000"]
+    ids = [
+        REC_1,
+        REC_2,
+        "11111111-2222-3333-4444-555555555555",
+        "66666666-7777-8888-9999-000000000000",
+    ]
     for index, recording_id in enumerate(ids):
         (tmp_path / f"{index:02}.yml").write_text(
             CORE
@@ -619,23 +854,33 @@ def test_503_increases_sleep_for_later_requests(
         if status == 503:
             raise HTTPError(request.full_url, 503, "Service Unavailable", None, BytesIO(b"busy"))  # type: ignore[arg-type]
         recording_id = urlsplit(request.full_url).path.rsplit("/", 1)[-1]
-        return HttpResponse(json.dumps({"id": recording_id, "title": "T", "length": 1, "isrcs": []}).encode())
+        return HttpResponse(
+            json.dumps(
+                {"id": recording_id, "title": "T", "length": 1, "isrcs": []}
+            ).encode()
+        )
 
     http_mock.side_effect = respond_status
-    monkeypatch.setattr(musicbrainz.time, "monotonic", MagicMock(return_value=0))
-    with caplog.at_level(logging.INFO):
-        assert musicbrainz.run(specific_dir=tmp_path)
-    assert http_mock.call_count == 6
-    delays = [call.args[0] for call in musicbrainz.time.sleep.call_args_list]
-    base = musicbrainz.MIN_SLEEP
-    assert delays == pytest.approx([base + 0.5, base + 1.0, base + 0.9, base + 0.8, base + 0.7])
-    assert "(temporary extra sleep 1.000)" in caplog.text
-    assert (
-        create_yaml(typ="safe").load((tmp_path / "03.yml").read_text())["mediaFileData"][0]["acoustidData"]["results"][0]["recordings"][
-            0
-        ]["title"]
-        == "T"
+    monkeypatch.setattr(
+        fill_acoustid_results_with_musicbrainz_recordings.time,
+        "monotonic",
+        MagicMock(return_value=0),
     )
+    with caplog.at_level(logging.INFO):
+        assert fill_acoustid_results_with_musicbrainz_recordings.run(
+            specific_dir=tmp_path
+        )
+    assert http_mock.call_count == 6
+    delays = [
+        call.args[0]
+        for call in cast(MagicMock, fill_acoustid_results_with_musicbrainz_recordings.time.sleep).call_args_list
+    ]
+    base = fill_acoustid_results_with_musicbrainz_recordings.MIN_SLEEP
+    assert delays == pytest.approx(
+        [base + 0.5, base + 1.0, base + 0.9, base + 0.8, base + 0.7]
+    )
+    assert "(temporary extra sleep 1.000)" in caplog.text
+    assert recordings(tmp_path / "03.yml")[0]["title"] == "T"
 
 
 def test_acoustid_output_loads_before_musicbrainz(track: Path) -> None:
@@ -649,7 +894,9 @@ def test_acoustid_output_loads_before_musicbrainz(track: Path) -> None:
     assert (recording.id, recording.title, recording.isrcs) == (REC_2, None, None)
 
 
-def test_failed_lookup_is_retried_until_success(track: Path, http_mock: MagicMock, caplog: pytest.LogCaptureFixture) -> None:
+def test_failed_lookup_is_retried_until_success(
+    track: Path, http_mock: MagicMock, caplog: pytest.LogCaptureFixture
+) -> None:
     failures = iter([URLError("down"), HTTPError("u", 500, "Error", None, BytesIO(b"oops")), None, None, None])  # type: ignore[arg-type]
 
     def flaky(request: Request, timeout: float) -> HttpResponse:
@@ -659,7 +906,7 @@ def test_failed_lookup_is_retried_until_success(track: Path, http_mock: MagicMoc
         return respond(request, timeout)
 
     http_mock.side_effect = flaky
-    assert musicbrainz.run(specific_file=track)
+    assert fill_acoustid_results_with_musicbrainz_recordings.run(specific_file=track)
     assert http_mock.call_count == 4
     assert recordings(track)[:2] == [SAVED_1, SAVED_2]
     assert "failed (attempt 1 of 5)" in caplog.text
@@ -677,9 +924,15 @@ def test_gives_up_after_five_attempts_and_moves_on(
     http_mock.side_effect = rec_1_down
     later = tmp_path / "02 - Later.yml"
     later.write_text(TRACK)
-    assert not musicbrainz.run(specific_dir=tmp_path)
+    assert not fill_acoustid_results_with_musicbrainz_recordings.run(
+        specific_dir=tmp_path
+    )
     urls = [call.args[0].full_url for call in http_mock.call_args_list]
-    assert sum(REC_1 in url for url in urls) == musicbrainz.MAX_ATTEMPTS == 5
+    assert (
+        sum(REC_1 in url for url in urls)
+        == fill_acoustid_results_with_musicbrainz_recordings.MAX_ATTEMPTS
+        == 5
+    )
     assert sum(REC_2 in url for url in urls) == 1
     assert REC_2 in urls[5]
     for path in (track, later):
@@ -687,7 +940,10 @@ def test_gives_up_after_five_attempts_and_moves_on(
         assert first == {"id": REC_1, "isrcs": []}
         assert second == SAVED_2
         assert third == {"id": REC_1}
-    assert "Giving up on MusicBrainz recording " + REC_1 + " after 5 failed attempts" in caplog.text
+    assert (
+        "Giving up on MusicBrainz recording " + REC_1 + " after 5 failed attempts"
+        in caplog.text
+    )
     assert "already failed 5 times this run" in caplog.text
 
 
@@ -696,6 +952,6 @@ def test_not_found_is_not_retried(track: Path, http_mock: MagicMock) -> None:
         raise HTTPError(request.full_url, 404, "Not Found", None, BytesIO(b"{}"))  # type: ignore[arg-type]
 
     http_mock.side_effect = not_found
-    assert musicbrainz.run(specific_file=track)
+    assert fill_acoustid_results_with_musicbrainz_recordings.run(specific_file=track)
     assert http_mock.call_count == 2
     assert track.read_text() == TRACK

@@ -1,12 +1,21 @@
 import logging
 import sys
 from pathlib import Path
+from typing import Protocol, cast
 
 import pytest
 from mutagen.easyid3 import EasyID3
 
 from mediascripts.track.track_yaml import compare_track_yaml_with_media_file as compare
 from mediascripts.track.track_yaml.track_yaml_common import process_collection
+
+
+class SaveableTags(Protocol):
+    def save(self, filething: Path | None = None) -> None: ...
+
+
+def save_tags(tags: EasyID3, path: Path) -> None:
+    cast(SaveableTags, tags).save(path)
 
 
 @pytest.fixture(autouse=True)
@@ -24,7 +33,7 @@ def track(tmp_path: Path) -> Path:
         "album": "Album", "genre": "Rock", "date": "1995-03-27",
     }.items():
         tags[key] = value
-    tags.save(path)
+    save_tags(tags, path)
     path.with_suffix(".yml").write_text(
         "trackData:\n"
         "  title: Track\n"
@@ -69,7 +78,7 @@ def test_nonmatching_keywords_do_not_skip_comparison(
     monkeypatch.setenv("COPY_MEDIALIB_EXCLUDE_KEYWORDS", keywords)
     tags = EasyID3(track)
     tags["title"] = "Different"
-    tags.save(track)
+    save_tags(tags, track)
     assert not compare.compare_track(track, quiet=True)
     assert "title mismatch" in caplog.text
 
@@ -113,7 +122,7 @@ def test_differences_are_reported_even_when_quiet(
 ) -> None:
     tags = EasyID3(track)
     tags[tag] = "2000" if tag == "date" else "Different"
-    tags.save(track)
+    save_tags(tags, track)
     assert not compare.compare_track(track, quiet=True)
     assert "mismatch: YAML=" in caplog.text
     assert f"ID3 {tag}=" in caplog.text
@@ -125,7 +134,7 @@ def test_missing_and_extra_tag_values_are_not_hidden(
     tags = EasyID3(track)
     del tags["albumartist"]
     tags["artist"] = ["Artist", "Other"]
-    tags.save(track)
+    save_tags(tags, track)
     assert not compare.compare_track(track, quiet=True)
     assert "ID3 albumartist=[]" in caplog.text
     assert "ID3 artist=['Artist', 'Other']" in caplog.text
@@ -183,7 +192,7 @@ def test_cli_returns_failure_for_mismatch(
 ) -> None:
     tags = EasyID3(track)
     tags["title"] = "Different"
-    tags.save(track)
+    save_tags(tags, track)
     monkeypatch.setenv("MOONGAS_COLLECTION_ROOTDIR", str(tmp_path))
     monkeypatch.setattr(sys, "argv", ["compare-track-yaml-with-media-file", "-q"])
     assert compare.main() == 1

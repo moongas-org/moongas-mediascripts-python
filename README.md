@@ -67,6 +67,13 @@ uv sync --extra dev --extra llm --extra stats
 
 # Usage
 
+### Convert cover images
+
+Use `convert-covers -q` or `convert-covers --quiet` to suppress routine
+per-file and archive progress messages. Successful and failed conversion
+totals, warnings, and errors remain visible. Skipped files are not counted as
+failures, and a dry run reports zero failures because it does not convert files.
+
 ### Populate one artist directory
 
 Without `--dir` or `--file`, collection runs also discover missing `artist.yml`
@@ -466,17 +473,17 @@ the populated-entry skip, so combine it with `--force` when needed.
 
 ### MusicBrainz recording details
 
-Run `musicbrainz` after `acoustid` to fill in each AcoustID recording's
+Run `acoustid-musicbrainz-recordings` after `acoustid` to fill in each AcoustID recording's
 MusicBrainz details. These are the optional `TrackAcoustIDRecording` fields
 `title`, `length` (milliseconds), `video`, `disambiguation`, `firstReleaseDate`
 (from MusicBrainz `first-release-date`), and `isrcs`:
 
 ```bash
-musicbrainz                         # all track YAML files under $MOONGAS_COLLECTION_ROOTDIR/data
-musicbrainz --file "/path/to/01 - Track.yml" --dry-run
-musicbrainz --dry-run --offline     # print request URLs without contacting MusicBrainz
-musicbrainz --force --overwrite     # rewrite even when recording details are unchanged
-musicbrainz --reverse --count 10    # start with the last eligible tracks in normal traversal order
+acoustid-musicbrainz-recordings                         # all track YAML files under $MOONGAS_COLLECTION_ROOTDIR/data
+acoustid-musicbrainz-recordings --file "/path/to/01 - Track.yml" --dry-run
+acoustid-musicbrainz-recordings --dry-run --offline     # print request URLs without contacting MusicBrainz
+acoustid-musicbrainz-recordings --force --overwrite     # rewrite even when recording details are unchanged
+acoustid-musicbrainz-recordings --reverse --count 10    # start with the last eligible tracks in normal traversal order
 ```
 
 It accepts the same `--file`, `--dir`, `-c/--count`, `-n/--dry-run`,
@@ -529,7 +536,7 @@ Both lookup scripts expand existing shared ISRC lists even when a recording's
 lookup would otherwise be skipped. Ordinary unquoted string lists are valid
 and do not need repair. Missing optional
 fields remain missing; an explicitly malformed ISRC value is logged and reset
-to `[]`, allowing `musicbrainz` to look it up again. This repair does not consume
+to `[]`, allowing `acoustid-musicbrainz-recordings` to look it up again. This repair does not consume
 `--count` when no lookup is needed.
 
 If a track YAML cannot be parsed and its `.bak` is a loadable track document,
