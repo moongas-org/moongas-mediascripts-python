@@ -223,17 +223,17 @@ def track_recordings(
 ) -> tuple[
     dict[str, object], dict[str, object], list[object], dict[str, dict[str, object]]
 ]:
-    track = document.get("trackIdData")
+    track: object = document.get("trackIdData")
     if track is None:
         track = {}
     if not is_mapping(track):
         raise ValueError("trackIdData must be a mapping")
-    music = track.get("musicBrainzData")
+    music: object = track.get("musicBrainzData")
     if music is None:
         music = {}
     if not is_mapping(music):
         raise ValueError("musicBrainzData must be a mapping")
-    entries = music.get("recordings")
+    entries: object = music.get("recordings")
     if entries is None:
         entries = []
     if not is_list(entries):
