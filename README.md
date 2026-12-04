@@ -403,6 +403,17 @@ quotes required to preserve string types. Skipped tracks and offline runs are
 not rewritten by this option. Errors are logged and produce a nonzero exit
 status without saving the failed track.
 
+### Copy MusicBrainz recordings to track identifiers
+
+`track-yaml-copy-musicbrains-recordings-from-mediafile-data-to-track-id-data` copies
+recordings from every media file's AcoustID results into
+`trackIdData.musicBrainzData.recordings`. Existing recordings are retained and
+recording IDs are deduplicated case-insensitively; the first new occurrence is
+copied with all its fields. The default scans the collection's `data` directory.
+Use `--file` for one YAML file or `--dir` for a directory, `--count` to limit
+changed files, and `--dry-run` to show diffs without writing. Changed files are
+saved atomically with a `.bak` backup; unchanged files are not rewritten.
+
 ### Spotify track identifiers
 
 The Spotify package separates API requests, rate limiting, and caching into
