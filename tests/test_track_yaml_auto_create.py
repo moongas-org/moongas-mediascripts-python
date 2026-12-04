@@ -1074,6 +1074,45 @@ def test_new_directory_names_escape_periods_and_preserve_metadata(
     assert _track_data(tracks[0][1])["albumartist"] == "R.E.M."
 
 
+@pytest.mark.parametrize("title", ["?", ".", ".."])
+def test_punctuation_only_track_titles_are_sanitized_only_in_paths(
+    tmp_path: Path, release: dict[str, object], title: str,
+) -> None:
+    release["title"] = "Operation: Doomsday"
+    release["artist-credit"] = [{"name": "MF Doom"}]
+    media = cast(list[dict[str, object]], release["media"])
+    entries = cast(list[dict[str, object]], media[0]["tracks"])
+    entries[0]["title"] = title
+
+    tracks = populate.build_tracks(release, None, "Classic Rock", tmp_path)
+
+    assert tracks[0][0] == (
+        tmp_path / "MF Doom" / "Operation_ Doomsday [1995]"
+        / f"01 - {'_' * len(title)}.yml"
+    )
+    data = _track_data(tracks[0][1])
+    assert data["title"] == title
+    assert data["album"] == "Operation: Doomsday"
+    populate.save_tracks(tracks, tmp_path)
+    assert load_track_yaml_file(tracks[0][0]).track_data.title == title
+
+
+def test_punctuation_only_artist_and_album_directories_are_reused(
+    tmp_path: Path, release: dict[str, object],
+) -> None:
+    release["title"] = "."
+    release["artist-credit"] = [{"name": "?"}]
+    expected = tmp_path / "_" / "_ [1995]"
+    expected.mkdir(parents=True)
+    (tmp_path / "_" / "! [1995]").mkdir()
+
+    tracks = populate.build_tracks(release, None, "Classic Rock", tmp_path)
+
+    assert all(path.parent == expected for path, _ in tracks)
+    assert _track_data(tracks[0][1])["albumartist"] == "?"
+    assert _track_data(tracks[0][1])["album"] == "."
+
+
 @pytest.mark.parametrize("level", ["artist", "album"])
 def test_ambiguous_directory_matches_fail_without_creating_duplicates(
     tmp_path: Path,

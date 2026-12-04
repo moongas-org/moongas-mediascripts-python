@@ -18,3 +18,29 @@ def test_shuffled_files_preserves_input_and_all_entries(
     monkeypatch.setattr(files.random, "shuffle", reverse_order)
     assert files.shuffled_files(iter(paths)) == list(reversed(original))
     assert paths == original
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [("?", "_"), (".", "_"), ("..", "__"), ("? .", "_ _"), ("R.E.M.", "R_E_M_")],
+)
+def test_path_component_preserves_sanitized_punctuation(
+    name: str, expected: str,
+) -> None:
+    assert files.path_component(name) == expected
+
+
+@pytest.mark.parametrize("name", ["", " ", "\t\n"])
+def test_path_component_rejects_blank_names(name: str) -> None:
+    with pytest.raises(ValueError, match="safe path component"):
+        files.path_component(name)
+
+
+@pytest.mark.parametrize("year", [None, 1999])
+def test_existing_directory_reuses_punctuation_only_sanitized_name(
+    tmp_path: Path, year: int | None,
+) -> None:
+    expected = tmp_path / ("_" if year is None else "_ [1999]")
+    expected.mkdir()
+    (tmp_path / ("!" if year is None else "! [1999]")).mkdir()
+    assert files.existing_directory(tmp_path, "?", year) == expected

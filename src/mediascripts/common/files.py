@@ -19,7 +19,7 @@ def shuffled_files(paths: Iterable[Path]) -> list[Path]:
 def path_component(value: str) -> str:
     """Keep directory components compatible with mediascan's album-name grammar."""
     cleaned = re.sub(r'[:?&#%{}\\.`$!<>*"+|=/\[\]\x00-\x1f\x7f]', "_", value).strip()
-    if not cleaned or not cleaned.strip("_ "):
+    if not value.strip() or not cleaned:
         raise ValueError(f"Name cannot form a safe path component: {value!r}")
     if cleaned != value:
         logger.debug("Sanitized path component: %r -> %r", value, cleaned)
@@ -36,10 +36,9 @@ def directory_name_key(value: str) -> str:
 def existing_directory(parent: Path, name: str, year: int | None = None) -> Path | None:
     if not parent.exists():
         return None
-    expected = {directory_name_key(name), directory_name_key(path_component(name))}
+    sanitized_name = path_component(name)
+    expected = {directory_name_key(name), directory_name_key(sanitized_name)}
     expected.discard("")
-    if not expected:
-        raise ValueError(f"Name cannot be matched safely to an existing directory: {name!r}")
     matches: list[Path] = []
     for candidate in sorted(parent.iterdir()):
         if not candidate.is_dir():
@@ -51,7 +50,10 @@ def existing_directory(parent: Path, name: str, year: int | None = None) -> Path
                 if dated.group(3) is not None or int(dated.group(2)) != year:
                     continue
                 title = dated.group(1)
-        if directory_name_key(title) in expected:
+        if (
+            directory_name_key(title) in expected
+            if expected else title.strip() == sanitized_name
+        ):
             matches.append(candidate)
     if len(matches) > 1:
         raise ValueError(

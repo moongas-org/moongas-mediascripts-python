@@ -664,7 +664,9 @@ def existing_album_without_year(
     artist: str,
     album: str,
 ) -> Path | None:
-    expected = {directory_name_key(album), directory_name_key(path_component(album))}
+    sanitized_album = path_component(album)
+    expected = {directory_name_key(album), directory_name_key(sanitized_album)}
+    expected.discard("")
     matches: list[Path] = []
     for root in roots if roots is not None else [destination]:
         artist_dir = existing_directory(root, artist)
@@ -675,7 +677,10 @@ def existing_album_without_year(
                 continue
             dated = re.fullmatch(r"(.*?)\s*\[(\d{4})\]", candidate.name)
             title = dated.group(1) if dated else candidate.name
-            if directory_name_key(title) in expected:
+            if (
+                directory_name_key(title) in expected
+                if expected else title.strip() == sanitized_album
+            ):
                 matches.append(candidate)
     if len(matches) > 1:
         raise ValueError(

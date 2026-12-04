@@ -1155,6 +1155,9 @@ artist directory (including compilations). Output follows mediascan's album
 naming convention, for example `Artist/Album [1995]/01 - Track.yml`.
 Multi-disc releases use `01.01 - Track.yml`. Unsupported filename characters
 are replaced with underscores; original metadata spelling is retained inside YAML.
+Names consisting only of such characters are also supported: a track titled
+`?` becomes `01 - _.yml`, while its YAML title remains `?`. Blank names are
+still rejected.
 Existing artist/album YAML files are left untouched; no audio is downloaded.
 
 Before creating artist or album directories, the command reuses existing sibling
