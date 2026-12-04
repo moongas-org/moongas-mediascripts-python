@@ -18,9 +18,13 @@ SCRIPTS = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["scrip
 
 
 def test_musicbrainz_recording_script_uses_new_name() -> None:
-    assert SCRIPTS["find-musicbrainz-recordings-from-acoustid-results"] == (
-        "mediascripts.console:find_musicbrainz_recordings_from_acoustid_results"
+    assert SCRIPTS["musicbrainz-recordings-from-acoustid-results"] == (
+        "mediascripts.console:musicbrainz_recordings_from_acoustid_results"
     )
+    assert console.musicbrainz_recordings_from_acoustid_results.module == (
+        "mediascripts.musicbrainz.musicbrainz_recordings_from_acoustid_results"
+    )
+    assert "find-musicbrainz-recordings-from-acoustid-results" not in SCRIPTS
     assert "acoustid-musicbrainz-recordings" not in SCRIPTS
 
 

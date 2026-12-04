@@ -22,13 +22,12 @@ from mediascan.types.track.track_yaml_file_validator import (
     is_list,
     is_mapping,
     load_document,
-    validate_track_yaml_content,
 )
 from openai import APIError, APIStatusError, OpenAI
 from openai.types.chat import ChatCompletionMessageParam
 from yaml import YAMLError
 
-from mediascripts.acoustid.find_musicbrainz_recordings_from_acoustid_results import (
+from mediascripts.musicbrainz.musicbrainz_recordings_from_acoustid_results import (
     USER_AGENT,
     is_recording_id,
 )
@@ -67,6 +66,7 @@ from mediascripts.track.track_yaml.track_yaml_common import (
     save_yaml_atomically,
     show_yaml_file_diff,
     track_yaml,
+    validate_track_yaml_content,
 )
 
 logger = logging.getLogger(__name__)
@@ -679,7 +679,8 @@ def existing_album_without_year(
             title = dated.group(1) if dated else candidate.name
             if (
                 directory_name_key(title) in expected
-                if expected else title.strip() == sanitized_album
+                if expected
+                else title.strip() == sanitized_album
             ):
                 matches.append(candidate)
     if len(matches) > 1:

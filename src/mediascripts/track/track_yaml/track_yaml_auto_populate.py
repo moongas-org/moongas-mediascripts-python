@@ -18,7 +18,6 @@ from mediascan.types.track.track_yaml_file_validator import (
     is_list,
     is_mapping,
     load_document,
-    validate_track_yaml_content,
 )
 from openai import APIError, APIStatusError, OpenAI
 from ruamel.yaml.error import YAMLError
@@ -29,8 +28,16 @@ from mediascripts.common.cli.parse_boolean import parse_boolean
 from mediascripts.common.files import shuffled_files
 from mediascripts.common.openai.client import MODEL_NAME, get_client
 from mediascripts.common.yaml import create_yaml
-from mediascripts.mediafile.auto_tag_media_file import load_media, read_track_values, text_values, unescape_name
-from mediascripts.track.track_yaml.infer_genre import filter_valid_genres, infer_artist_genre
+from mediascripts.mediafile.auto_tag_media_file import (
+    load_media,
+    read_track_values,
+    text_values,
+    unescape_name,
+)
+from mediascripts.track.track_yaml.infer_genre import (
+    filter_valid_genres,
+    infer_artist_genre,
+)
 from mediascripts.track.track_yaml.track_yaml_common import (
     TextWriter,
     format_field_diff,
@@ -38,6 +45,7 @@ from mediascripts.track.track_yaml.track_yaml_common import (
     save_yaml_atomically,
     show_yaml_file_diff,
     track_yaml,
+    validate_track_yaml_content,
 )
 
 logger = logging.getLogger(__name__)
@@ -54,6 +62,7 @@ n/no/false/off in any capitalization.
 Use only these exact genre values: {", ".join(genre.value for genre in Genre)}.
 The trackIdData mapping may contain an optional streamingData list. Each streamingData
 entry must have streamingService, trackUrl, trackId, apiData, and optional isrc.
+Preserve any existing trackIdData.musicBrainzData exactly; do not invent or remove recordings.
 Use streamingService values such as spotify, apple-music, deezer, and tidal.
 Quote every identifier and URL, including numeric service IDs (e.g. trackId: "123456").
 Fill missing core metadata and find ISRC and streaming identifiers/URLs for the exact
@@ -67,7 +76,10 @@ Preserve mediaFileData exactly; never invent, remove, or modify its entries.
 """
 
 infer_genre_from_neighbors = partial(
-    infer_artist_genre, read_track_values=read_track_values, load_media=load_media, text_values=text_values,
+    infer_artist_genre,
+    read_track_values=read_track_values,
+    load_media=load_media,
+    text_values=text_values,
 )
 
 
@@ -153,7 +165,9 @@ def fill_albumartist_from_directory(
     return stream.getvalue().strip()
 
 
-def fill_valid_genre(content: str, original: Mapping[str, object], input_path: Path) -> str:
+def fill_valid_genre(
+    content: str, original: Mapping[str, object], input_path: Path
+) -> str:
     original_data = original.get("trackData")
     existing = original_data.get("genre") if is_mapping(original_data) else None
     document = load_document(content)
@@ -168,10 +182,16 @@ def fill_valid_genre(content: str, original: Mapping[str, object], input_path: P
     if isinstance(existing, str) and filter_valid_genres([existing]):
         raise ValueError("Model changed existing track metadata at trackData.genre")
     if proposed and proposed.strip():
-        logger.warning("[%s] Ignoring model genre %r: not in the mediascan Genre enum", input_path, proposed)
+        logger.warning(
+            "[%s] Ignoring model genre %r: not in the mediascan Genre enum",
+            input_path,
+            proposed,
+        )
     genre = infer_genre_from_neighbors(input_path)
     if genre is None:
-        raise ValueError("No valid genre: model genre was invalid or missing and no artist clues exist")
+        raise ValueError(
+            "No valid genre: model genre was invalid or missing and no artist clues exist"
+        )
     yaml = cast(_YamlLoader, track_yaml())
     round_trip = yaml.load(content)
     if not is_mapping(round_trip):
@@ -192,7 +212,10 @@ def original_for_preservation(original: Mapping[str, object]) -> Mapping[str, ob
     genre = data.get("genre")
     if not isinstance(genre, str) or not genre.strip() or filter_valid_genres([genre]):
         return original
-    return {**original, "trackData": {key: value for key, value in data.items() if key != "genre"}}
+    return {
+        **original,
+        "trackData": {key: value for key, value in data.items() if key != "genre"},
+    }
 
 
 def has_identifiers(document: Mapping[str, object]) -> bool:
@@ -212,7 +235,9 @@ def has_identifiers(document: Mapping[str, object]) -> bool:
     return False
 
 
-def preserve_existing_values(original: object, completed: object, path: str = "") -> None:
+def preserve_existing_values(
+    original: object, completed: object, path: str = ""
+) -> None:
     """Reject a response that removes or changes known source metadata."""
     if is_mapping(original):
         if not is_mapping(completed):
@@ -316,8 +341,11 @@ def process_track_yaml_file(
         if fallback_applied:
             show_yaml_file_diff(input_path, raw_yaml, local_yaml + "\n")
             if dry_run:
-                logger.info("[%s] [dry-run] Album artist fallback not saved", input_path)
+                logger.info(
+                    "[%s] [dry-run] Album artist fallback not saved", input_path
+                )
             else:
+
                 def write_local_yaml(stream: TextWriter) -> None:
                     stream.write(local_yaml + "\n")
 
@@ -452,7 +480,11 @@ def main_loop(
             genre = track_data.get("genre") if is_mapping(track_data) else None
             valid_genre = isinstance(genre, str) and bool(filter_valid_genres([genre]))
             if not valid_genre:
-                logger.warning("[%s] Track YAML requires processing: invalid genre %r", input_file, genre)
+                logger.warning(
+                    "[%s] Track YAML requires processing: invalid genre %r",
+                    input_file,
+                    genre,
+                )
             if has_identifiers(document) and valid_genre:
                 if len(examples) < 3:
                     examples.append(content)

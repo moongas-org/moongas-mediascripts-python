@@ -23,10 +23,10 @@ class ConsoleScript:
 
 mediascripts = ConsoleScript("mediascripts.__main__")
 acoustid = ConsoleScript("mediascripts.acoustid.acoustid")
-find_musicbrainz_recordings_from_acoustid_results = ConsoleScript(
-    "mediascripts.acoustid.find_musicbrainz_recordings_from_acoustid_results"
+musicbrainz_recordings_from_acoustid_results = ConsoleScript(
+    "mediascripts.musicbrainz.musicbrainz_recordings_from_acoustid_results"
 )
-musicbrainz = find_musicbrainz_recordings_from_acoustid_results
+musicbrainz = musicbrainz_recordings_from_acoustid_results
 spotify = ConsoleScript("mediascripts.spotify.spotify")
 artist_countries_to_mapgraph_json = ConsoleScript(
     "mediascripts.artist.artist_mapgraph.artist_countries_to_mapgraph_json"

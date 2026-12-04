@@ -389,14 +389,19 @@ def test_explicit_destination_does_not_require_config(
 
 @pytest.mark.parametrize("scope", ["artist", "album"])
 def test_scoped_cli_creates_tracks_without_changing_request_file(
-    tmp_path: Path, release: dict[str, object], monkeypatch: pytest.MonkeyPatch, scope: str,
+    tmp_path: Path,
+    release: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+    scope: str,
 ) -> None:
     source = tmp_path / "todo.txt"
     original = "Artist - Album (album)\n"
     source.write_text(original)
     backup = tmp_path / "todo.txt.bak"
     backup.write_text("existing backup")
-    (tmp_path / "mediascan-config.yml").write_text("mediaDirs: [/data/Music, /data/Other]\n")
+    (tmp_path / "mediascan-config.yml").write_text(
+        "mediaDirs: [/data/Music, /data/Other]\n"
+    )
     album = tmp_path / "data/Other/Artist/Album [1995]"
     album.mkdir(parents=True)
     selected = album.parent if scope == "artist" else album
@@ -405,23 +410,31 @@ def test_scoped_cli_creates_tracks_without_changing_request_file(
     install_directory_lookup(monkeypatch, release)
 
     assert populate.main() == 0
-    assert sorted(path.name for path in album.glob("*.yml")) == ["01 - First.yml", "02 - Second.yml"]
+    assert sorted(path.name for path in album.glob("*.yml")) == [
+        "01 - First.yml",
+        "02 - Second.yml",
+    ]
     assert source.read_text() == original
     assert backup.read_text() == "existing backup"
     assert not (tmp_path / "data/Music").exists()
 
 
 def install_directory_lookup(
-    monkeypatch: pytest.MonkeyPatch, release: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+    release: dict[str, object],
 ) -> tuple[MagicMock, MagicMock]:
     client, network = install_lookup(monkeypatch, release)
     selection_client = model_client("option: 1\ngenre: Classic Rock\n")
-    client.chat.completions.create.side_effect = selection_client.chat.completions.create.side_effect
+    client.chat.completions.create.side_effect = (
+        selection_client.chat.completions.create.side_effect
+    )
     return client, network
 
 
 def test_undated_glasgow_bootleg_selected_after_model_rejection(
-    tmp_path: Path, release: dict[str, object], monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    release: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     album = tmp_path / "Paul McCartney/Live in Glasgow [1979]"
@@ -429,24 +442,43 @@ def test_undated_glasgow_bootleg_selected_after_model_rejection(
     bootleg_id = "68054d69-5c8c-455f-b38e-1c537638c918"
     credit: list[dict[str, object]] = [{"name": "Paul McCartney"}]
     candidates: list[dict[str, object]] = [
-        {"id": bootleg_id, "title": "Live in Glasgow", "status": "Bootleg", "score": 100,
-         "artist-credit": credit, "release-group": {"primary-type": "Album", "secondary-types": ["Live"]}},
-        {"id": "a50b91c7-f9d5-4da6-88ec-677b986126e9",
-         "title": "Last Flight:The Complete 1979 Glasgow Concert", "status": "Bootleg",
-         "score": 71, "date": "1998", "artist-credit": [{"name": "Paul McCartney & Wings"}]},
+        {
+            "id": bootleg_id,
+            "title": "Live in Glasgow",
+            "status": "Bootleg",
+            "score": 100,
+            "artist-credit": credit,
+            "release-group": {"primary-type": "Album", "secondary-types": ["Live"]},
+        },
+        {
+            "id": "a50b91c7-f9d5-4da6-88ec-677b986126e9",
+            "title": "Last Flight:The Complete 1979 Glasgow Concert",
+            "status": "Bootleg",
+            "score": 71,
+            "date": "1998",
+            "artist-credit": [{"name": "Paul McCartney & Wings"}],
+        },
     ]
-    full: dict[str, object] = {**release, "id": bootleg_id, "title": "Live in Glasgow", "artist-credit": credit}
+    full: dict[str, object] = {
+        **release,
+        "id": bootleg_id,
+        "title": "Live in Glasgow",
+        "artist-credit": credit,
+    }
     del full["date"]
     client = model_client(
-        "error: No convincing match exists.\n", "error: No convincing match exists.\n",
+        "error: No convincing match exists.\n",
+        "error: No convincing match exists.\n",
         "genre: Classic Rock\n",
     )
     monkeypatch.setattr(populate, "get_client", lambda: cast(OpenAI, client))
-    network = MagicMock(side_effect=[
-        BytesIO(json.dumps({"releases": candidates}).encode()),
-        BytesIO(json.dumps({"releases": candidates}).encode()),
-        BytesIO(json.dumps(full).encode()),
-    ])
+    network = MagicMock(
+        side_effect=[
+            BytesIO(json.dumps({"releases": candidates}).encode()),
+            BytesIO(json.dumps({"releases": candidates}).encode()),
+            BytesIO(json.dumps(full).encode()),
+        ]
+    )
     monkeypatch.setattr(catalogue_http, "urlopen", network)
     monkeypatch.setattr(populate.time, "sleep", MagicMock())
 
@@ -457,40 +489,73 @@ def test_undated_glasgow_bootleg_selected_after_model_rejection(
     assert "score is not popularity" in caplog.text
 
 
-def test_album_selection_ranks_exact_official_and_oldest_without_guessing_popularity() -> None:
-    def candidate(release_id: str, title: str, status: str, date: str, score: int) -> dict[str, object]:
-        return {"id": release_id, "title": title, "status": status, "date": date, "score": score}
+def test_album_selection_ranks_exact_official_and_oldest_without_guessing_popularity() -> (
+    None
+):
+    def candidate(
+        release_id: str, title: str, status: str, date: str, score: int
+    ) -> dict[str, object]:
+        return {
+            "id": release_id,
+            "title": title,
+            "status": status,
+            "date": date,
+            "score": score,
+        }
 
     choices = [
         candidate(RECORDING_ID, "Live in Glasgow", "Bootleg", "1970", 100),
         candidate(OTHER_ID, "Live in Glasgow", "Official", "1980", 100),
         candidate(RELEASE_ID, "Live in Glasgow", "Official", "1979", 80),
-        candidate("44444444-4444-4444-8444-444444444444", "Glasgow Festival", "Official", "1960", 100),
-        candidate("55555555-5555-4555-8555-555555555555", "Live in London", "Official", "1960", 100),
+        candidate(
+            "44444444-4444-4444-8444-444444444444",
+            "Glasgow Festival",
+            "Official",
+            "1960",
+            100,
+        ),
+        candidate(
+            "55555555-5555-4555-8555-555555555555",
+            "Live in London",
+            "Official",
+            "1960",
+            100,
+        ),
     ]
     ranked = populate.rank_album_candidates(choices, "Artist", "Live in Glasgow")
     assert [item["id"] for item in ranked] == [
-        RELEASE_ID, OTHER_ID, RECORDING_ID, "44444444-4444-4444-8444-444444444444",
+        RELEASE_ID,
+        OTHER_ID,
+        RECORDING_ID,
+        "44444444-4444-4444-8444-444444444444",
     ]
 
 
 def test_directory_uses_later_concert_release_for_original_album(
-    tmp_path: Path, release: dict[str, object], monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    release: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     album = tmp_path / "Paul McCartney/Live in Glasgow [1979]"
     album.mkdir(parents=True)
     title = "Last Flight: The Complete 1979 Glasgow Concert"
     credit: list[dict[str, object]] = [{"name": "Paul McCartney & Wings"}]
     later: dict[str, object] = {
-        **release, "title": title, "date": "1998", "status": "Bootleg", "artist-credit": credit,
+        **release,
+        "title": title,
+        "date": "1998",
+        "status": "Bootleg",
+        "artist-credit": credit,
     }
     client = model_client("option: 1\ngenre: Classic Rock\n")
     monkeypatch.setattr(populate, "get_client", lambda: cast(OpenAI, client))
-    network = MagicMock(side_effect=[
-        BytesIO(b'{"releases": []}'),
-        BytesIO(json.dumps({"releases": [later]}).encode()),
-        BytesIO(json.dumps(later).encode()),
-    ])
+    network = MagicMock(
+        side_effect=[
+            BytesIO(b'{"releases": []}'),
+            BytesIO(json.dumps({"releases": [later]}).encode()),
+            BytesIO(json.dumps(later).encode()),
+        ]
+    )
     monkeypatch.setattr(catalogue_http, "urlopen", network)
     monkeypatch.setattr(populate.time, "sleep", MagicMock())
 
@@ -499,23 +564,32 @@ def test_directory_uses_later_concert_release_for_original_album(
     assert track["year"] == 1979
     assert track["album"] == "Live in Glasgow"
     assert track["albumartist"] == "Paul McCartney"
-    assert not (album.parent / "Last Flight_ The Complete 1979 Glasgow Concert [1998]").exists()
+    assert not (
+        album.parent / "Last Flight_ The Complete 1979 Glasgow Concert [1998]"
+    ).exists()
 
 
-@pytest.mark.parametrize(("credit", "expected"), [
-    ("Paul McCartney & Wings", True),
-    ("Paul McCartney and Wings", True),
-    ("Paul McCartney", True),
-    ("Other Paul McCartney", False),
-    ("McCartney", False),
-])
+@pytest.mark.parametrize(
+    ("credit", "expected"),
+    [
+        ("Paul McCartney & Wings", True),
+        ("Paul McCartney and Wings", True),
+        ("Paul McCartney", True),
+        ("Other Paul McCartney", False),
+        ("McCartney", False),
+    ],
+)
 def test_album_artist_joint_credit_matching(credit: str, expected: bool) -> None:
-    assert populate.matching_album_artist([{"name": credit}], "Paul McCartney") is expected
+    assert (
+        populate.matching_album_artist([{"name": credit}], "Paul McCartney") is expected
+    )
 
 
 @pytest.mark.parametrize("release_date", [None, "2000-01-01"])
 def test_directory_uses_local_album_year_for_missing_or_later_release_date(
-    tmp_path: Path, release: dict[str, object], monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    release: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
     release_date: str | None,
 ) -> None:
     album = tmp_path / "Artist/Album [1995]"
@@ -531,28 +605,47 @@ def test_directory_uses_local_album_year_for_missing_or_later_release_date(
 
 @pytest.mark.parametrize("failure", ["rejection", "empty"])
 def test_directory_broadens_album_search_after_no_match(
-    tmp_path: Path, release: dict[str, object], monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture, failure: str,
+    tmp_path: Path,
+    release: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    failure: str,
 ) -> None:
     album = tmp_path / "Paul McCartney/Live in Glasgow [1979]"
     album.mkdir(parents=True)
     credit: list[dict[str, object]] = [{"name": "Paul McCartney"}]
     live_release: dict[str, object] = {
-        **release, "title": "Glasgow 1979", "date": "1979-12-17", "artist-credit": credit,
+        **release,
+        "title": "Glasgow 1979",
+        "date": "1979-12-17",
+        "artist-credit": credit,
     }
-    candidate: dict[str, object] = {"id": RELEASE_ID, "title": "Glasgow 1979", "date": "1979"}
-    initial = {"releases": [] if failure == "empty" else [
-        candidate,
-    ]}
-    client = model_client(*(
-        ["error: No convincing match exists.\n"] if failure == "rejection" else []
-    ), "option: 1\ngenre: Classic Rock\n")
+    candidate: dict[str, object] = {
+        "id": RELEASE_ID,
+        "title": "Glasgow 1979",
+        "date": "1979",
+    }
+    initial = {
+        "releases": (
+            []
+            if failure == "empty"
+            else [
+                candidate,
+            ]
+        )
+    }
+    client = model_client(
+        *(["error: No convincing match exists.\n"] if failure == "rejection" else []),
+        "option: 1\ngenre: Classic Rock\n",
+    )
     monkeypatch.setattr(populate, "get_client", lambda: cast(OpenAI, client))
-    network = MagicMock(side_effect=[
-        BytesIO(json.dumps(initial).encode()),
-        BytesIO(json.dumps({"releases": [candidate]}).encode()),
-        BytesIO(json.dumps(live_release).encode()),
-    ])
+    network = MagicMock(
+        side_effect=[
+            BytesIO(json.dumps(initial).encode()),
+            BytesIO(json.dumps({"releases": [candidate]}).encode()),
+            BytesIO(json.dumps(live_release).encode()),
+        ]
+    )
     monkeypatch.setattr(catalogue_http, "urlopen", network)
     monkeypatch.setattr(populate.time, "sleep", MagicMock())
 
@@ -573,45 +666,71 @@ def test_directory_broadens_album_search_after_no_match(
 
 @pytest.mark.parametrize("title", ["Live in Glasgow", "Glasgow", "Live"])
 def test_directory_album_broadening_is_bounded(
-    monkeypatch: pytest.MonkeyPatch, title: str,
+    monkeypatch: pytest.MonkeyPatch,
+    title: str,
 ) -> None:
-    client = model_client("error: No convincing match exists.\n", "error: Still no match.\n")
+    client = model_client(
+        "error: No convincing match exists.\n", "error: Still no match.\n"
+    )
     responses = [
-        BytesIO(json.dumps({"releases": [{"id": RELEASE_ID, "title": "Unrelated"}]}).encode())
+        BytesIO(
+            json.dumps(
+                {"releases": [{"id": RELEASE_ID, "title": "Unrelated"}]}
+            ).encode()
+        )
         for _ in range(2)
     ]
     network = MagicMock(side_effect=responses)
     monkeypatch.setattr(catalogue_http, "urlopen", network)
     monkeypatch.setattr(populate.time, "sleep", MagicMock())
     with pytest.raises(populate.NoCatalogueMatch):
-        populate.resolve_album("Artist", title, 1979, cast(OpenAI, client), populate.MusicBrainz())
+        populate.resolve_album(
+            "Artist", title, 1979, cast(OpenAI, client), populate.MusicBrainz()
+        )
     assert network.call_count == (2 if title == "Live in Glasgow" else 1)
 
 
 @pytest.mark.parametrize("problem", ["artist-credit", "title"])
 def test_broadened_album_still_validates_release(
-    release: dict[str, object], monkeypatch: pytest.MonkeyPatch, problem: str,
+    release: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+    problem: str,
 ) -> None:
     selected: dict[str, object] = {**release, "title": "Glasgow 1979", "date": "1979"}
     selected[problem] = {
-        "artist-credit": [{"name": "Wrong artist"}], "date": "2000", "title": "Live in London",
+        "artist-credit": [{"name": "Wrong artist"}],
+        "date": "2000",
+        "title": "Live in London",
     }[problem]
     client = model_client("option: 1\ngenre: Classic Rock\n")
-    network = MagicMock(side_effect=[
-        BytesIO(b'{"releases": []}'),
-        BytesIO(json.dumps({"releases": [{"id": RELEASE_ID, "title": "Glasgow 1979"}]}).encode()),
-        BytesIO(json.dumps(selected).encode()),
-    ])
+    network = MagicMock(
+        side_effect=[
+            BytesIO(b'{"releases": []}'),
+            BytesIO(
+                json.dumps(
+                    {"releases": [{"id": RELEASE_ID, "title": "Glasgow 1979"}]}
+                ).encode()
+            ),
+            BytesIO(json.dumps(selected).encode()),
+        ]
+    )
     monkeypatch.setattr(catalogue_http, "urlopen", network)
     monkeypatch.setattr(populate.time, "sleep", MagicMock())
     with pytest.raises(ValueError, match="does not match scoped album"):
-        populate.resolve_album("Artist", "Live in Glasgow", 1979, cast(OpenAI, client), populate.MusicBrainz())
+        populate.resolve_album(
+            "Artist",
+            "Live in Glasgow",
+            1979,
+            cast(OpenAI, client),
+            populate.MusicBrainz(),
+        )
     assert network.call_count == 3
 
 
 @pytest.mark.parametrize("failure", ["http", "malformed"])
 def test_directory_album_does_not_broaden_for_http_or_malformed_response(
-    monkeypatch: pytest.MonkeyPatch, failure: str,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: str,
 ) -> None:
     client = model_client()
     network = MagicMock(return_value=BytesIO(b'{"error": "Server error"}'))
@@ -620,25 +739,39 @@ def test_directory_album_does_not_broaden_for_http_or_malformed_response(
     monkeypatch.setattr(catalogue_http, "urlopen", network)
     with pytest.raises(HTTPError if failure == "http" else ValueError):
         populate.resolve_album(
-            "Artist", "Live in Glasgow", 1979, cast(OpenAI, client), populate.MusicBrainz(max_attempts=1),
+            "Artist",
+            "Live in Glasgow",
+            1979,
+            cast(OpenAI, client),
+            populate.MusicBrainz(max_attempts=1),
         )
     network.assert_called_once()
     client.chat.completions.create.assert_not_called()
 
 
 def test_album_key_tokens_do_not_add_fuzzy_terms_or_lucene_operators() -> None:
-    assert populate.album_title_terms('Live in Glasgow: "II" +evil* -other') == ["glasgow", "ii", "evil", "other"]
+    assert populate.album_title_terms('Live in Glasgow: "II" +evil* -other') == [
+        "glasgow",
+        "ii",
+        "evil",
+        "other",
+    ]
 
 
 @pytest.mark.parametrize("mismatch", ["artist-credit", "title"])
 def test_scoped_cli_rejects_wrong_album(
-    tmp_path: Path, release: dict[str, object], monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture, mismatch: str,
+    tmp_path: Path,
+    release: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    mismatch: str,
 ) -> None:
     album = tmp_path / "Artist/Album [1995]"
     album.mkdir(parents=True)
-    release[mismatch] = [{"name": "Other Artist"}] if mismatch == "artist-credit" else (
-        "Other Album" if mismatch == "title" else "2000-01-01"
+    release[mismatch] = (
+        [{"name": "Other Artist"}]
+        if mismatch == "artist-credit"
+        else ("Other Album" if mismatch == "title" else "2000-01-01")
     )
     install_directory_lookup(monkeypatch, release)
     assert not populate.directory_loop(album)
@@ -647,7 +780,9 @@ def test_scoped_cli_rejects_wrong_album(
 
 
 def test_scoped_cli_does_not_read_missing_default_file_or_config(
-    tmp_path: Path, release: dict[str, object], monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    release: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     artist = tmp_path / "data/Music/Artist"
     album = artist / "Album [1995]"
@@ -675,7 +810,10 @@ def test_scoped_cli_does_not_read_missing_default_file_or_config(
 
 
 def test_scoped_artist_rejects_album_symlink_escape(
-    tmp_path: Path, release: dict[str, object], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    tmp_path: Path,
+    release: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     source = tmp_path / "todo.txt"
     source.write_text("Artist - Album (album)\n")
@@ -686,7 +824,9 @@ def test_scoped_artist_rejects_album_symlink_escape(
     outside.mkdir()
     (artist / "Album [1995]").symlink_to(outside, target_is_directory=True)
     monkeypatch.setenv("MOONGAS_COLLECTION_ROOTDIR", str(tmp_path))
-    monkeypatch.setattr(sys, "argv", ["track-yaml-auto-create", "-d", str(artist), "--force"])
+    monkeypatch.setattr(
+        sys, "argv", ["track-yaml-auto-create", "-d", str(artist), "--force"]
+    )
     install_lookup(monkeypatch, release)
 
     assert populate.main() == 1
@@ -696,9 +836,15 @@ def test_scoped_artist_rejects_album_symlink_escape(
     assert not (tmp_path / "todo.txt.bak").exists()
 
 
-@pytest.mark.parametrize("path", ["data/Music", "data/Music/Artist/Not An Album", "outside/Artist", "missing"])
+@pytest.mark.parametrize(
+    "path",
+    ["data/Music", "data/Music/Artist/Not An Album", "outside/Artist", "missing"],
+)
 def test_scoped_cli_rejects_invalid_directories(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, path: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    path: str,
 ) -> None:
     (tmp_path / "todo.txt").write_text("Artist - Album\n")
     (tmp_path / "mediascan-config.yml").write_text("mediaDirs: [/data/Music]\n")
@@ -706,7 +852,9 @@ def test_scoped_cli_rejects_invalid_directories(
     if path != "missing":
         (tmp_path / path).mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv("MOONGAS_COLLECTION_ROOTDIR", str(tmp_path))
-    monkeypatch.setattr(sys, "argv", ["track-yaml-auto-create", "-d", str(tmp_path / path)])
+    monkeypatch.setattr(
+        sys, "argv", ["track-yaml-auto-create", "-d", str(tmp_path / path)]
+    )
 
     assert populate.main() == 1
     assert "Selected" in caplog.text
@@ -716,17 +864,29 @@ def test_scoped_cli_rejects_invalid_directories(
 def test_directory_identity_prefers_artist_yaml_and_album_yaml(tmp_path: Path) -> None:
     album = tmp_path / "Escaped_Artist/Old title [2001]"
     album.mkdir(parents=True)
-    (album.parent / "artist.yml").write_text("artistData:\n  artistNames: [Preferred Artist, Alias]\n")
-    (album / "album.yml").write_text("albumData:\n  name: True Album\n  dateReleased:\n    y: 1997\n")
+    (album.parent / "artist.yml").write_text(
+        "artistData:\n  artistNames: [Preferred Artist, Alias]\n"
+    )
+    (album / "album.yml").write_text(
+        "albumData:\n  name: True Album\n  dateReleased:\n    y: 1997\n"
+    )
     (album / "old-track.yaml").write_text(
         "trackData:\n  artist: Guest Artist\n  albumartist: Wrong Artist\n  album: Wrong Album\n  year: 2000\n"
     )
-    assert populate.infer_album_identity(album) == ("Preferred Artist", "True Album", 1997)
+    assert populate.infer_album_identity(album) == (
+        "Preferred Artist",
+        "True Album",
+        1997,
+    )
 
 
-@pytest.mark.parametrize("artist_scope,artist", [(False, "Recorded Artist"), (True, "R.E.M.")])
+@pytest.mark.parametrize(
+    "artist_scope,artist", [(False, "Recorded Artist"), (True, "R.E.M.")]
+)
 def test_directory_identity_track_metadata_and_artist_scope(
-    tmp_path: Path, artist_scope: bool, artist: str,
+    tmp_path: Path,
+    artist_scope: bool,
+    artist: str,
 ) -> None:
     album = tmp_path / "R_E_M_/Unknown"
     album.mkdir(parents=True)
@@ -734,16 +894,26 @@ def test_directory_identity_track_metadata_and_artist_scope(
         "track_data:\n  artist: Guest\n  albumartist: Recorded Artist\n  album: True Title\n  year: 1997\n"
     )
     assert populate.scoped_album_directories(album.parent) == [album]
-    assert populate.infer_album_identity(album, artist_scope=artist_scope) == (artist, "True Title", 1997)
+    assert populate.infer_album_identity(album, artist_scope=artist_scope) == (
+        artist,
+        "True Title",
+        1997,
+    )
 
 
 def test_directory_identity_unescapes_names_and_extracts_year(tmp_path: Path) -> None:
     album = tmp_path / "R_E_M_/Life_s Rich Pageant [1986]"
     album.mkdir(parents=True)
-    assert populate.infer_album_identity(album) == ("R.E.M.", "Life.s Rich Pageant", 1986)
+    assert populate.infer_album_identity(album) == (
+        "R.E.M.",
+        "Life.s Rich Pageant",
+        1986,
+    )
 
 
-def test_directory_identity_uses_album_artist_without_parent_metadata(tmp_path: Path) -> None:
+def test_directory_identity_uses_album_artist_without_parent_metadata(
+    tmp_path: Path,
+) -> None:
     album = tmp_path / "Unknown/Album"
     album.mkdir(parents=True)
     (album / "album.yaml").write_text(
@@ -755,12 +925,17 @@ def test_directory_identity_uses_album_artist_without_parent_metadata(tmp_path: 
 
 @pytest.mark.parametrize("force", [False, True])
 def test_directory_preserves_nonstandard_existing_tracks_and_uses_media_basename(
-    tmp_path: Path, release: dict[str, object], monkeypatch: pytest.MonkeyPatch, force: bool,
+    tmp_path: Path,
+    release: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+    force: bool,
 ) -> None:
     album = tmp_path / "Artist/ALBUM [1995]"
     album.mkdir(parents=True)
     existing = album / "custom name.yaml"
-    original = "trackData:\n  title: First\n  artist: Artist\n  album: Album\n  year: 1995\n"
+    original = (
+        "trackData:\n  title: First\n  artist: Artist\n  album: Album\n  year: 1995\n"
+    )
     existing.write_text(original)
     (album / "07 - Second.flac").touch()
     (album / "07 - Second.mp3").touch()
@@ -774,7 +949,9 @@ def test_directory_preserves_nonstandard_existing_tracks_and_uses_media_basename
 
 
 def test_directory_skips_existing_media_sidecar_even_without_title(
-    tmp_path: Path, release: dict[str, object], monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    release: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     album = tmp_path / "Artist/Album [1995]"
     album.mkdir(parents=True)
@@ -787,15 +964,20 @@ def test_directory_skips_existing_media_sidecar_even_without_title(
 
 @pytest.mark.parametrize("dry_run,llm_enabled", [(True, True), (False, False)])
 def test_directory_preview_does_not_write(
-    tmp_path: Path, release: dict[str, object], monkeypatch: pytest.MonkeyPatch,
-    dry_run: bool, llm_enabled: bool,
+    tmp_path: Path,
+    release: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+    dry_run: bool,
+    llm_enabled: bool,
 ) -> None:
     album = tmp_path / "Artist/Album [1995]"
     album.mkdir(parents=True)
     if llm_enabled:
         _, network = install_directory_lookup(monkeypatch, release)
     else:
-        network = MagicMock(side_effect=AssertionError("Unexpected client initialization"))
+        network = MagicMock(
+            side_effect=AssertionError("Unexpected client initialization")
+        )
         monkeypatch.setattr(populate, "get_client", network)
     assert populate.directory_loop(album, dry_run=dry_run, llm_enabled=llm_enabled)
     assert network.call_count == (2 if llm_enabled else 0)
@@ -804,16 +986,25 @@ def test_directory_preview_does_not_write(
 
 @pytest.mark.parametrize("count,attempts", [(None, 2), (0, 0), (1, 1)])
 def test_directory_count_and_sleep_apply_to_albums(
-    tmp_path: Path, release: dict[str, object], monkeypatch: pytest.MonkeyPatch,
-    count: int | None, attempts: int,
+    tmp_path: Path,
+    release: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+    count: int | None,
+    attempts: int,
 ) -> None:
     artist = tmp_path / "Artist"
     first = artist / "Album [1995]"
     second = artist / "Other Album [1996]"
     first.mkdir(parents=True)
     second.mkdir()
-    other_release: dict[str, object] = {**release, "title": "Other Album", "date": "1996"}
-    resolver = MagicMock(side_effect=[(release, "Classic Rock"), (other_release, "Classic Rock")])
+    other_release: dict[str, object] = {
+        **release,
+        "title": "Other Album",
+        "date": "1996",
+    }
+    resolver = MagicMock(
+        side_effect=[(release, "Classic Rock"), (other_release, "Classic Rock")]
+    )
     monkeypatch.setattr(populate, "resolve_album", resolver)
     monkeypatch.setattr(populate, "get_client", lambda: cast(OpenAI, MagicMock()))
     sleep = MagicMock()
@@ -829,7 +1020,9 @@ def test_directory_count_and_sleep_apply_to_albums(
 
 
 def test_directory_album_scope_does_not_process_sibling_album(
-    tmp_path: Path, release: dict[str, object], monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    release: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     album = tmp_path / "Artist/Album [1995]"
     album.mkdir(parents=True)
@@ -841,7 +1034,9 @@ def test_directory_album_scope_does_not_process_sibling_album(
 
 
 def test_directory_failure_is_logged_and_later_albums_continue(
-    tmp_path: Path, release: dict[str, object], monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    release: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     artist = tmp_path / "Artist"
@@ -857,17 +1052,22 @@ def test_directory_failure_is_logged_and_later_albums_continue(
 
 
 def test_directory_does_not_read_todo_even_through_main_loop(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     album = tmp_path / "Artist/Album [1995]"
     album.mkdir(parents=True)
     monkeypatch.delenv("MOONGAS_COLLECTION_ROOTDIR", raising=False)
-    assert populate.main_loop(tmp_path / "missing.txt", target_dir=album, llm_enabled=False)
+    assert populate.main_loop(
+        tmp_path / "missing.txt", target_dir=album, llm_enabled=False
+    )
     assert not list(album.iterdir())
 
 
 @pytest.mark.parametrize("existing", ["yaml", "media"])
-def test_directory_repeated_title_keeps_distinct_track_numbers(tmp_path: Path, existing: str) -> None:
+def test_directory_repeated_title_keeps_distinct_track_numbers(
+    tmp_path: Path, existing: str
+) -> None:
     album = tmp_path / "Artist/Album [1995]"
     album.mkdir(parents=True)
     first = album / "01 - First.yml"
@@ -879,7 +1079,9 @@ def test_directory_repeated_title_keeps_distinct_track_numbers(tmp_path: Path, e
         first.with_suffix(".mp3").touch()
         second.with_suffix(".mp3").touch()
     missing = populate.missing_album_tracks([(first, fields), (second, fields)], album)
-    assert [path for path, _ in missing] == ([second] if existing == "yaml" else [first, second])
+    assert [path for path, _ in missing] == (
+        [second] if existing == "yaml" else [first, second]
+    )
 
 
 def test_directory_ambiguous_repeated_title_fails_explicitly(tmp_path: Path) -> None:
@@ -887,26 +1089,40 @@ def test_directory_ambiguous_repeated_title_fails_explicitly(tmp_path: Path) -> 
     fields: dict[str, object] = {"title": "First"}
     with pytest.raises(ValueError, match="Ambiguous existing YAML"):
         populate.missing_album_tracks(
-            [(tmp_path / "01 - First.yml", fields), (tmp_path / "02 - First.yml", fields)], tmp_path,
+            [
+                (tmp_path / "01 - First.yml", fields),
+                (tmp_path / "02 - First.yml", fields),
+            ],
+            tmp_path,
         )
 
 
-def test_directory_repeated_title_cannot_share_one_media_sidecar(tmp_path: Path) -> None:
+def test_directory_repeated_title_cannot_share_one_media_sidecar(
+    tmp_path: Path,
+) -> None:
     (tmp_path / "07 - First.mp3").touch()
     fields: dict[str, object] = {"title": "First"}
     with pytest.raises(ValueError, match="same local media sidecar"):
         populate.missing_album_tracks(
-            [(tmp_path / "01 - First.yml", fields), (tmp_path / "02 - First.yml", fields)], tmp_path,
+            [
+                (tmp_path / "01 - First.yml", fields),
+                (tmp_path / "02 - First.yml", fields),
+            ],
+            tmp_path,
         )
     assert not list(tmp_path.glob("*.yml"))
 
 
 def test_file_mode_reuses_album_in_later_media_root(
-    tmp_path: Path, release: dict[str, object], monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    release: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     source = tmp_path / "requests.txt"
     source.write_text("Artist - Album (album)\n")
-    (tmp_path / "mediascan-config.yml").write_text("mediaDirs: [/data/Music, /data/Other]\n")
+    (tmp_path / "mediascan-config.yml").write_text(
+        "mediaDirs: [/data/Music, /data/Other]\n"
+    )
     album = tmp_path / "data/Other/Artist/Album [1995]"
     album.mkdir(parents=True)
     monkeypatch.setenv("MOONGAS_COLLECTION_ROOTDIR", str(tmp_path))
@@ -920,11 +1136,16 @@ def test_file_mode_reuses_album_in_later_media_root(
 
 
 def test_file_mode_rejects_ambiguous_albums_across_media_roots(
-    tmp_path: Path, release: dict[str, object], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    tmp_path: Path,
+    release: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     source = tmp_path / "requests.txt"
     source.write_text("Artist - Album (album)\n")
-    (tmp_path / "mediascan-config.yml").write_text("mediaDirs: [/data/Music, /data/Other]\n")
+    (tmp_path / "mediascan-config.yml").write_text(
+        "mediaDirs: [/data/Music, /data/Other]\n"
+    )
     for root in ("Music", "Other"):
         (tmp_path / "data" / root / "Artist/Album [1995]").mkdir(parents=True)
     monkeypatch.setenv("MOONGAS_COLLECTION_ROOTDIR", str(tmp_path))
@@ -995,7 +1216,8 @@ def test_reuses_case_and_spacing_variants_without_creating_directories(
 
 
 def test_reuses_unicode_artist_and_album_case_variants(
-    tmp_path: Path, release: dict[str, object],
+    tmp_path: Path,
+    release: dict[str, object],
 ) -> None:
     artist = "Julión Álvarez y su Norteño Banda"
     album = tmp_path / artist / "Mi Verdad [1995]"
@@ -1012,7 +1234,9 @@ def test_reuses_unicode_artist_and_album_case_variants(
 
 
 def test_batch_reuses_unicode_artist_and_album_case_variants(
-    tmp_path: Path, release: dict[str, object], monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    release: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     source = tmp_path / "todo.txt"
     source.write_text("Julión Álvarez - Mi Verdad (album)\n", encoding="utf-8")
@@ -1028,8 +1252,13 @@ def test_batch_reuses_unicode_artist_and_album_case_variants(
     assert populate.main_loop(source, destination, sleep_between_files=0)
 
     assert sorted(path.name for path in destination.iterdir()) == [artist]
-    assert sorted(path.name for path in (destination / artist).iterdir()) == ["Mi Verdad [1995]"]
-    assert sorted(path.name for path in album.glob("*.yml")) == ["01 - First.yml", "02 - Second.yml"]
+    assert sorted(path.name for path in (destination / artist).iterdir()) == [
+        "Mi Verdad [1995]"
+    ]
+    assert sorted(path.name for path in album.glob("*.yml")) == [
+        "01 - First.yml",
+        "02 - Second.yml",
+    ]
     assert source.read_text(encoding="utf-8") == ""
 
 
@@ -1076,7 +1305,9 @@ def test_new_directory_names_escape_periods_and_preserve_metadata(
 
 @pytest.mark.parametrize("title", ["?", ".", ".."])
 def test_punctuation_only_track_titles_are_sanitized_only_in_paths(
-    tmp_path: Path, release: dict[str, object], title: str,
+    tmp_path: Path,
+    release: dict[str, object],
+    title: str,
 ) -> None:
     release["title"] = "Operation: Doomsday"
     release["artist-credit"] = [{"name": "MF Doom"}]
@@ -1087,7 +1318,9 @@ def test_punctuation_only_track_titles_are_sanitized_only_in_paths(
     tracks = populate.build_tracks(release, None, "Classic Rock", tmp_path)
 
     assert tracks[0][0] == (
-        tmp_path / "MF Doom" / "Operation_ Doomsday [1995]"
+        tmp_path
+        / "MF Doom"
+        / "Operation_ Doomsday [1995]"
         / f"01 - {'_' * len(title)}.yml"
     )
     data = _track_data(tracks[0][1])
@@ -1098,7 +1331,8 @@ def test_punctuation_only_track_titles_are_sanitized_only_in_paths(
 
 
 def test_punctuation_only_artist_and_album_directories_are_reused(
-    tmp_path: Path, release: dict[str, object],
+    tmp_path: Path,
+    release: dict[str, object],
 ) -> None:
     release["title"] = "."
     release["artist-credit"] = [{"name": "?"}]
@@ -1149,7 +1383,10 @@ def test_directory_matching_keeps_different_years_and_editions_separate(
 
 @pytest.mark.parametrize("source", ["directory", "album_yaml", "track_yaml", "media"])
 def test_undated_release_uses_existing_album_year(
-    tmp_path: Path, release: dict[str, object], monkeypatch: pytest.MonkeyPatch, source: str,
+    tmp_path: Path,
+    release: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+    source: str,
 ) -> None:
     del release["date"]
     release["release-group"] = {"first-release-date": "1980-10-30"}
@@ -1163,7 +1400,9 @@ def test_undated_release_uses_existing_album_year(
         path = album / "02 - Second.mp3"
         path.touch()
         monkeypatch.setattr(populate, "load_media", MagicMock())
-        monkeypatch.setattr(populate, "text_values", MagicMock(return_value=["1995-03-04"]))
+        monkeypatch.setattr(
+            populate, "text_values", MagicMock(return_value=["1995-03-04"])
+        )
     tracks = populate.build_tracks(release, RECORDING_ID, "Classic Rock", tmp_path)
     assert tracks[0][0].parent == album
     assert _track_data(tracks[0][1])["year"] == 1995
@@ -1171,7 +1410,9 @@ def test_undated_release_uses_existing_album_year(
 
 @pytest.mark.parametrize("release_date", [None, "2001-01-02"])
 def test_new_album_uses_release_group_first_year(
-    tmp_path: Path, release: dict[str, object], release_date: str | None,
+    tmp_path: Path,
+    release: dict[str, object],
+    release_date: str | None,
 ) -> None:
     release["date"] = release_date
     release["release-group"] = {"first-release-date": "1990-10-30"}
@@ -1181,7 +1422,8 @@ def test_new_album_uses_release_group_first_year(
 
 
 def test_dated_release_reuses_matching_edition_before_first_release_year(
-    tmp_path: Path, release: dict[str, object],
+    tmp_path: Path,
+    release: dict[str, object],
 ) -> None:
     release["release-group"] = {"first-release-date": "1990"}
     album = tmp_path / "Artist" / "Album [1995]"
@@ -1192,7 +1434,8 @@ def test_dated_release_reuses_matching_edition_before_first_release_year(
 
 
 def test_dated_release_uses_year_from_existing_undated_album(
-    tmp_path: Path, release: dict[str, object],
+    tmp_path: Path,
+    release: dict[str, object],
 ) -> None:
     album = tmp_path / "Artist" / "Album"
     album.mkdir(parents=True)
@@ -1203,7 +1446,8 @@ def test_dated_release_uses_year_from_existing_undated_album(
 
 
 def test_undated_release_rejects_ambiguous_albums(
-    tmp_path: Path, release: dict[str, object],
+    tmp_path: Path,
+    release: dict[str, object],
 ) -> None:
     del release["date"]
     release["release-group"] = {"first-release-date": "1990"}
@@ -1214,7 +1458,8 @@ def test_undated_release_rejects_ambiguous_albums(
 
 
 def test_undated_release_rejects_conflicting_track_years(
-    tmp_path: Path, release: dict[str, object],
+    tmp_path: Path,
+    release: dict[str, object],
 ) -> None:
     del release["date"]
     album = tmp_path / "Artist" / "Album"
@@ -1226,7 +1471,9 @@ def test_undated_release_rejects_conflicting_track_years(
 
 
 def test_undated_release_rejects_conflicting_media_years(
-    tmp_path: Path, release: dict[str, object], monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    release: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     del release["date"]
     album = tmp_path / "Artist" / "Album"
@@ -1234,13 +1481,17 @@ def test_undated_release_rejects_conflicting_media_years(
     for number in (1, 2):
         (album / f"{number}.mp3").touch()
     monkeypatch.setattr(populate, "load_media", MagicMock())
-    monkeypatch.setattr(populate, "text_values", MagicMock(side_effect=[["1990"], ["1995"]]))
+    monkeypatch.setattr(
+        populate, "text_values", MagicMock(side_effect=[["1990"], ["1995"]])
+    )
     with pytest.raises(ValueError, match="Conflicting media year"):
         populate.build_tracks(release, RECORDING_ID, "Classic Rock", tmp_path)
 
 
 def test_undated_release_without_year_is_left_pending(
-    tmp_path: Path, release: dict[str, object], monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    release: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     source = tmp_path / "todo.txt"
     source.write_text("Artist - First\n")
@@ -1256,7 +1507,9 @@ def test_undated_release_without_year_is_left_pending(
 
 
 def test_undated_release_first_year_populates_request(
-    tmp_path: Path, release: dict[str, object], monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    release: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     source = tmp_path / "todo.txt"
     source.write_text("Artist - First\n")
@@ -1339,9 +1592,18 @@ def test_existing_skip_and_force_preserve_identifiers_and_media(
     path.parent.mkdir(parents=True)
     document = validate_track_yaml_content(tracks[0][1])
     document["mediaFileData"] = [
-        {"fpcalcData": {"duration": 12.5, "fingerprint": "known"}}
+        {
+            "fpcalcData": {"duration": 12.5, "fingerprint": "known"},
+            "acoustidData": {
+                "status": "ok",
+                "results": [{"id": "match", "score": 0.9, "recordings": ["recording"]}],
+            },
+        }
     ]
     document["trackIdData"] = {
+        "musicBrainzData": {
+            "recordings": [{"id": "recording", "isrcs": ["USABC9500001"]}]
+        },
         "streamingData": [
             {
                 "streamingService": "spotify",
@@ -1349,7 +1611,7 @@ def test_existing_skip_and_force_preserve_identifiers_and_media(
                 "trackId": "known",
                 "apiData": None,
             }
-        ]
+        ],
     }
     original = populate.dump_yaml(document).replace("genre: Classic Rock", "genre: Pop")
     path.write_text(original)
@@ -1359,7 +1621,7 @@ def test_existing_skip_and_force_preserve_identifiers_and_media(
     assert not path.with_name(path.name + ".bak").exists()
     populate.save_tracks(tracks, tmp_path, force=True)
     assert path.with_name(path.name + ".bak").read_text() == original
-    updated = validate_track_yaml_content(path.read_text())
+    updated = populate.validate_track_yaml_content(path.read_text())
     assert_block_style_yaml(path.read_text())
     assert updated["mediaFileData"] == document["mediaFileData"]
     assert updated["trackIdData"] == document["trackIdData"]
@@ -1681,7 +1943,9 @@ def test_musicbrainz_rate_limit(monkeypatch: pytest.MonkeyPatch) -> None:
     sleep = MagicMock()
     monkeypatch.setattr(populate.time, "sleep", sleep)
     monkeypatch.setattr(
-        catalogue_http, "urlopen", MagicMock(side_effect=[BytesIO(b"{}"), BytesIO(b"{}")])
+        catalogue_http,
+        "urlopen",
+        MagicMock(side_effect=[BytesIO(b"{}"), BytesIO(b"{}")]),
     )
     catalogue = populate.MusicBrainz()
     catalogue.get("release", query="test")
@@ -1735,8 +1999,17 @@ def test_cli_passes_options(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     )
     assert populate.main() == 0
     runner.assert_called_once_with(
-        tmp_path / "todo.txt", None, 0, False, True, True, 3, target_dir=None,
-        max_attempts=4, retry_delay=2.0, max_retry_delay=120.0,
+        tmp_path / "todo.txt",
+        None,
+        0,
+        False,
+        True,
+        True,
+        3,
+        target_dir=None,
+        max_attempts=4,
+        retry_delay=2.0,
+        max_retry_delay=120.0,
     )
 
 
@@ -1759,9 +2032,7 @@ def test_cli_default_file_requires_collection_root(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     monkeypatch.delenv("MOONGAS_COLLECTION_ROOTDIR", raising=False)
-    monkeypatch.setattr(
-        sys, "argv", ["track-yaml-auto-create", "--dir", "/unused"]
-    )
+    monkeypatch.setattr(sys, "argv", ["track-yaml-auto-create", "--dir", "/unused"])
     assert populate.main() == 1
     assert "Selected directory does not exist" in caplog.text
 
@@ -2280,7 +2551,9 @@ def test_retries_are_bounded_and_failed_input_retained(
 
 @pytest.mark.parametrize("directory_mode", [False, True])
 def test_cli_custom_retries_back_off_and_recover_in_both_modes(
-    tmp_path: Path, release: dict[str, object], monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    release: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
     directory_mode: bool,
 ) -> None:
     source = tmp_path / "todo.txt"
@@ -2289,13 +2562,31 @@ def test_cli_custom_retries_back_off_and_recover_in_both_modes(
     album = tmp_path / "data/Music/Artist/Album [1995]"
     album.mkdir(parents=True)
     monkeypatch.setenv("MOONGAS_COLLECTION_ROOTDIR", str(tmp_path))
-    _, network = (install_directory_lookup if directory_mode else install_lookup)(monkeypatch, release)
+    _, network = (install_directory_lookup if directory_mode else install_lookup)(
+        monkeypatch, release
+    )
     responses = list(network.side_effect)
-    network.side_effect = [http_error(503, "1"), http_error(429), http_error(503), *responses]
-    monkeypatch.setattr(sys, "argv", [
-        "track-yaml-auto-create", "--dir" if directory_mode else "--file", str(album if directory_mode else source),
-        "--max-attempts", "5", "--retry-delay", "3", "--max-retry-delay", "5",
-    ])
+    network.side_effect = [
+        http_error(503, "1"),
+        http_error(429),
+        http_error(503),
+        *responses,
+    ]
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "track-yaml-auto-create",
+            "--dir" if directory_mode else "--file",
+            str(album if directory_mode else source),
+            "--max-attempts",
+            "5",
+            "--retry-delay",
+            "3",
+            "--max-retry-delay",
+            "5",
+        ],
+    )
     assert populate.main() == 0
     assert network.call_count == 5
     assert (album / "01 - First.yml").is_file()
@@ -2309,7 +2600,9 @@ def test_cli_custom_retries_back_off_and_recover_in_both_modes(
 
 @pytest.mark.parametrize("directory_mode", [False, True])
 def test_custom_attempt_limit_can_disable_retries(
-    tmp_path: Path, release: dict[str, object], monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    release: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
     directory_mode: bool,
 ) -> None:
     source = tmp_path / "todo.txt"
@@ -2317,7 +2610,9 @@ def test_custom_attempt_limit_can_disable_retries(
     source.write_text(original)
     album = tmp_path / "Artist/Album [1995]"
     album.mkdir(parents=True)
-    _, network = (install_directory_lookup if directory_mode else install_lookup)(monkeypatch, release)
+    _, network = (install_directory_lookup if directory_mode else install_lookup)(
+        monkeypatch, release
+    )
     network.side_effect = http_error(503)
     if directory_mode:
         assert not populate.directory_loop(album, max_attempts=1)
@@ -2330,34 +2625,59 @@ def test_custom_attempt_limit_can_disable_retries(
 
 
 def test_main_loop_forwards_retry_options_to_directory_mode(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     runner = MagicMock(return_value=True)
     monkeypatch.setattr(populate, "directory_loop", runner)
     assert populate.main_loop(
-        tmp_path / "missing.txt", target_dir=tmp_path, max_attempts=7, retry_delay=4, max_retry_delay=20,
+        tmp_path / "missing.txt",
+        target_dir=tmp_path,
+        max_attempts=7,
+        retry_delay=4,
+        max_retry_delay=20,
     )
     runner.assert_called_once_with(
-        tmp_path, 30, True, False, False, None, max_attempts=7, retry_delay=4, max_retry_delay=20,
+        tmp_path,
+        30,
+        True,
+        False,
+        False,
+        None,
+        max_attempts=7,
+        retry_delay=4,
+        max_retry_delay=20,
     )
 
 
-@pytest.mark.parametrize("payload", [
-    b"", b"not JSON", b"[]", b'{"error": "Search service failed"}', b"{}", b'{"releases": null}',
-])
+@pytest.mark.parametrize(
+    "payload",
+    [
+        b"",
+        b"not JSON",
+        b"[]",
+        b'{"error": "Search service failed"}',
+        b"{}",
+        b'{"releases": null}',
+    ],
+)
 def test_invalid_search_response_is_not_reported_as_no_matches(
-    monkeypatch: pytest.MonkeyPatch, payload: bytes,
+    monkeypatch: pytest.MonkeyPatch,
+    payload: bytes,
 ) -> None:
     network = MagicMock(return_value=BytesIO(payload))
     monkeypatch.setattr(catalogue_http, "urlopen", network)
     with pytest.raises(ValueError) as error:
-        populate.search_candidates(populate.MusicBrainz(), "release", "Paul McCartney", "McCartney II")
+        populate.search_candidates(
+            populate.MusicBrainz(), "release", "Paul McCartney", "McCartney II"
+        )
     assert "No MusicBrainz matches" not in str(error.value)
     network.assert_called_once()
 
 
 @pytest.mark.parametrize(
-    "header,expected", [("7", 7.0), ("999999", 999999.0), ("0", 2.0), ("1", 2.0), ("invalid", 2.0)]
+    "header,expected",
+    [("7", 7.0), ("999999", 999999.0), ("0", 2.0), ("1", 2.0), ("invalid", 2.0)],
 )
 def test_retry_after_seconds_respected(
     monkeypatch: pytest.MonkeyPatch,
@@ -2405,10 +2725,16 @@ def test_empty_track_search_broadens_without_selecting_if_still_empty(
     source = tmp_path / "todo.txt"
     source.write_text("Converter - Conquerer\n")
     client, network = install_lookup(monkeypatch, release, kind="track")
-    network.side_effect = [BytesIO(b'{"recordings": []}'), BytesIO(b'{"recordings": []}')]
+    network.side_effect = [
+        BytesIO(b'{"recordings": []}'),
+        BytesIO(b'{"recordings": []}'),
+    ]
     assert not populate.main_loop(source, tmp_path / "Music")
     assert network.call_count == 2
-    queries = [parse_qs(urlsplit(cast(Request, call.args[0]).full_url).query)["query"][0] for call in network.call_args_list]
+    queries = [
+        parse_qs(urlsplit(cast(Request, call.args[0]).full_url).query)["query"][0]
+        for call in network.call_args_list
+    ]
     assert queries == ['artist:"Artist" AND recording:"Album"', 'recording:"Album"']
     assert client.chat.completions.create.call_count == 1
     assert source.read_text() == "Converter - Conquerer\n"
@@ -2416,14 +2742,17 @@ def test_empty_track_search_broadens_without_selecting_if_still_empty(
 
 @pytest.mark.parametrize("year_search_finds_match", [True, False])
 def test_track_search_falls_back_for_compilation_credit(
-    tmp_path: Path, release: dict[str, object], monkeypatch: pytest.MonkeyPatch, year_search_finds_match: bool,
+    tmp_path: Path,
+    release: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+    year_search_finds_match: bool,
 ) -> None:
     source = tmp_path / "todo.txt"
     source.write_text('Kool DJ Red Alert - "Red Alert Chant" (1990)\n')
     client, network = install_lookup(monkeypatch, release, kind="track")
     client.chat.completions.create.side_effect = model_client(
-        'kind: track\nartist: Kool DJ Red Alert\ntitle: Red Alert Chant',
-        'option: 1\ngenre: Classic Rock',
+        "kind: track\nartist: Kool DJ Red Alert\ntitle: Red Alert Chant",
+        "option: 1\ngenre: Classic Rock",
     ).chat.completions.create.side_effect
     release["title"] = "Let's Make It Happen"
     release["date"] = "1990"
@@ -2436,8 +2765,14 @@ def test_track_search_falls_back_for_compilation_credit(
         "id": RECORDING_ID,
         "title": "Red Alert Chant",
         "artist-credit": [{"name": "DJ Premiere"}],
-        "releases": [{"id": RELEASE_ID, "title": "Let's Make It Happen", "date": "1990",
-                      "artist-credit": [{"name": "Kool DJ Red Alert"}]}],
+        "releases": [
+            {
+                "id": RELEASE_ID,
+                "title": "Let's Make It Happen",
+                "date": "1990",
+                "artist-credit": [{"name": "Kool DJ Red Alert"}],
+            }
+        ],
     }
     network.side_effect = [
         BytesIO(b'{"recordings": []}'),
@@ -2447,13 +2782,20 @@ def test_track_search_falls_back_for_compilation_credit(
     ]
     assert populate.main_loop(source, tmp_path / "Music")
     search_calls = network.call_args_list[:-1]
-    queries = [parse_qs(urlsplit(cast(Request, call.args[0]).full_url).query)["query"][0] for call in search_calls]
+    queries = [
+        parse_qs(urlsplit(cast(Request, call.args[0]).full_url).query)["query"][0]
+        for call in search_calls
+    ]
     assert queries[:2] == [
         'artist:"Kool DJ Red Alert" AND recording:"Red Alert Chant"',
         'recording:"Red Alert Chant" AND date:[1990 TO 1990-12-31]',
     ]
-    assert queries[2:] == ([] if year_search_finds_match else ['recording:"Red Alert Chant"'])
-    selection_prompt = client.chat.completions.create.call_args_list[1].kwargs["messages"][1]["content"]
+    assert queries[2:] == (
+        [] if year_search_finds_match else ['recording:"Red Alert Chant"']
+    )
+    selection_prompt = client.chat.completions.create.call_args_list[1].kwargs[
+        "messages"
+    ][1]["content"]
     assert "Kool DJ Red Alert" in selection_prompt and "DJ Premiere" in selection_prompt
     files = list((tmp_path / "Music").rglob("*.yml"))
     assert len(files) == 1
@@ -2469,11 +2811,18 @@ def test_track_search_falls_back_for_compilation_credit(
     [
         ("Artist - 1990", "1990", 'recording:"1990"'),
         ("Artist - Title 1990 1991", "Title", 'recording:"Title"'),
-        ("Artist - Title 1990", "Title", 'recording:"Title" AND date:[1990 TO 1990-12-31]'),
+        (
+            "Artist - Title 1990",
+            "Title",
+            'recording:"Title" AND date:[1990 TO 1990-12-31]',
+        ),
     ],
 )
 def test_broadened_search_uses_only_unambiguous_request_years(
-    text: str, title: str, expected_query: str, monkeypatch: pytest.MonkeyPatch,
+    text: str,
+    title: str,
+    expected_query: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     client = model_client(f"kind: track\nartist: Artist\ntitle: '{title}'")
     network = MagicMock(side_effect=[BytesIO(b'{"recordings": []}') for _ in range(3)])
@@ -2481,16 +2830,22 @@ def test_broadened_search_uses_only_unambiguous_request_years(
     monkeypatch.setattr(populate.time, "sleep", MagicMock())
     with pytest.raises(populate.NoCatalogueMatch):
         populate.resolve_request(text, cast(OpenAI, client), populate.MusicBrainz())
-    assert parse_qs(urlsplit(cast(Request, network.call_args_list[1].args[0]).full_url).query)["query"] == [expected_query]
+    assert parse_qs(
+        urlsplit(cast(Request, network.call_args_list[1].args[0]).full_url).query
+    )["query"] == [expected_query]
     if "date:" in expected_query:
         assert network.call_count == 3
-        assert parse_qs(urlsplit(cast(Request, network.call_args_list[2].args[0]).full_url).query)["query"] == [f'recording:"{title}"']
+        assert parse_qs(
+            urlsplit(cast(Request, network.call_args_list[2].args[0]).full_url).query
+        )["query"] == [f'recording:"{title}"']
     else:
         assert network.call_count == 2
 
 
 def test_broadened_track_search_can_be_rejected(
-    tmp_path: Path, release: dict[str, object], monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    release: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     source = tmp_path / "todo.txt"
     source.write_text("Artist - First (1990)\n")
@@ -2502,8 +2857,19 @@ def test_broadened_track_search_can_be_rejected(
     network.side_effect = [
         BytesIO(b'{"recordings": []}'),
         BytesIO(b'{"recordings": []}'),
-        BytesIO(json.dumps({"recordings": [{"id": RECORDING_ID, "title": "First",
-                                            "releases": [{"id": RELEASE_ID, "date": "2000"}]}]}).encode()),
+        BytesIO(
+            json.dumps(
+                {
+                    "recordings": [
+                        {
+                            "id": RECORDING_ID,
+                            "title": "First",
+                            "releases": [{"id": RELEASE_ID, "date": "2000"}],
+                        }
+                    ]
+                }
+            ).encode()
+        ),
     ]
     assert not populate.main_loop(source, tmp_path / "Music")
     assert network.call_count == 3
@@ -2515,11 +2881,15 @@ def test_invalid_broadened_search_response_does_not_retry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     client = model_client("kind: track\nartist: Artist\ntitle: First")
-    network = MagicMock(side_effect=[BytesIO(b'{"recordings": []}'), BytesIO(b'{"error": "failed"}')])
+    network = MagicMock(
+        side_effect=[BytesIO(b'{"recordings": []}'), BytesIO(b'{"error": "failed"}')]
+    )
     monkeypatch.setattr(catalogue_http, "urlopen", network)
     monkeypatch.setattr(populate.time, "sleep", MagicMock())
     with pytest.raises(ValueError, match="MusicBrainz search error"):
-        populate.resolve_request("Artist - First (1990)", cast(OpenAI, client), populate.MusicBrainz())
+        populate.resolve_request(
+            "Artist - First (1990)", cast(OpenAI, client), populate.MusicBrainz()
+        )
     assert network.call_count == 2
     assert client.chat.completions.create.call_count == 1
 
@@ -2529,15 +2899,24 @@ def test_empty_album_request_does_not_broaden(monkeypatch: pytest.MonkeyPatch) -
     network = MagicMock(return_value=BytesIO(b'{"releases": []}'))
     monkeypatch.setattr(catalogue_http, "urlopen", network)
     with pytest.raises(populate.NoCatalogueMatch):
-        populate.resolve_request("Artist - Album (album)", cast(OpenAI, client), populate.MusicBrainz())
+        populate.resolve_request(
+            "Artist - Album (album)", cast(OpenAI, client), populate.MusicBrainz()
+        )
     network.assert_called_once()
 
 
-def test_release_query_is_minimal_and_encoded_once(monkeypatch: pytest.MonkeyPatch) -> None:
-    network = MagicMock(return_value=BytesIO(b'{"releases": [{"title": "McCartney II"}]}'))
+def test_release_query_is_minimal_and_encoded_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    network = MagicMock(
+        return_value=BytesIO(b'{"releases": [{"title": "McCartney II"}]}')
+    )
     monkeypatch.setattr(catalogue_http, "urlopen", network)
     assert populate.search_candidates(
-        populate.MusicBrainz(), "release", "Paul McCartney", "McCartney II",
+        populate.MusicBrainz(),
+        "release",
+        "Paul McCartney",
+        "McCartney II",
     ) == [{"title": "McCartney II"}]
     request = network.call_args.args[0]
     assert isinstance(request, Request)

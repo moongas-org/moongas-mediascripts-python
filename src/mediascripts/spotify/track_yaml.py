@@ -21,7 +21,7 @@ def identifier_entries(
         raise ValueError("trackIdData must be a mapping")
     entries: list[tuple[dict[str, object], list[tuple[str, str]]]] = []
     for entry in identifiers:
-        if entry.keys() - {"streamingData"}:
+        if entry.keys() - {"streamingData", "musicBrainzData"}:
             raise ValueError("trackIdData contains unsupported fields")
         isrcs: list[tuple[str, str]] = []
 
@@ -34,6 +34,23 @@ def identifier_entries(
             if normalized and all(candidate != normalized for candidate, _ in isrcs):
                 isrcs.append((normalized, value))
 
+        music = entry.get("musicBrainzData")
+        if music is not None:
+            if not is_mapping(music):
+                raise ValueError("musicBrainzData must be a mapping")
+            recordings = music.get("recordings", [])
+            if not is_list(recordings):
+                raise ValueError("musicBrainzData recordings must be a list")
+            for recording in recordings:
+                if not is_mapping(recording):
+                    raise ValueError("musicBrainzData recordings must be mappings")
+                values = recording.get("isrcs")
+                if values is not None:
+                    if not is_list(values):
+                        raise ValueError("Recording ISRCs must be a list")
+                    for value in values:
+                        add(value)
+
         streaming_data = entry.get("streamingData")
         if streaming_data is not None:
             if not is_list(streaming_data):
@@ -42,15 +59,25 @@ def identifier_entries(
                 if not is_mapping(streaming):
                     raise ValueError("streamingData entries must be mappings")
                 field_path = f"trackIdData.streamingData[{streaming_index}]"
-                if streaming.keys() - {"streamingService", "trackUrl", "trackId", "apiData", "isrc"}:
+                if streaming.keys() - {
+                    "streamingService",
+                    "trackUrl",
+                    "trackId",
+                    "apiData",
+                    "isrc",
+                }:
                     raise ValueError(f"{field_path} contains unsupported fields")
                 for required in ("streamingService", "trackUrl", "trackId"):
                     value = streaming.get(required)
                     if not isinstance(value, str) or not value.strip():
-                        raise ValueError(f"{field_path}.{required} must be a non-empty string")
+                        raise ValueError(
+                            f"{field_path}.{required} must be a non-empty string"
+                        )
                 if "apiData" not in streaming:
                     raise ValueError(f"{field_path}.apiData is required")
-                if streaming.get("isrc") is not None and not isinstance(streaming["isrc"], str):
+                if streaming.get("isrc") is not None and not isinstance(
+                    streaming["isrc"], str
+                ):
                     raise ValueError(f"{field_path}.isrc must be a string or null")
                 add(streaming.get("isrc"))
         entries.append((entry, isrcs))
@@ -80,8 +107,10 @@ def identifier_entries(
                 if not is_list(recordings_value):
                     raise ValueError("AcoustID results must have recording lists")
                 for recording in recordings_value:
+                    if isinstance(recording, str):
+                        continue
                     if not is_mapping(recording):
-                        raise ValueError("AcoustID recordings must be mappings")
+                        raise ValueError("AcoustID recordings must be IDs or mappings")
                     values = recording.get("isrcs")
                     if values is None:
                         continue
@@ -93,11 +122,11 @@ def identifier_entries(
                         if not isinstance(value, str):
                             raise ValueError("ISRC must be a string")
                         normalized = value.strip().replace("-", "").upper()
-                        if normalized and all(candidate != normalized for candidate, _ in media_isrcs):
+                        if normalized and all(
+                            candidate != normalized for candidate, _ in media_isrcs
+                        ):
                             media_isrcs.append((normalized, value))
-    known_isrcs = {
-        isrc for _, entry_isrcs in entries for isrc, _ in entry_isrcs
-    }
+    known_isrcs = {isrc for _, entry_isrcs in entries for isrc, _ in entry_isrcs}
     new_media_isrcs = [item for item in media_isrcs if item[0] not in known_isrcs]
     if new_media_isrcs:
         target_isrcs = next(
@@ -108,7 +137,8 @@ def identifier_entries(
             entries.append(({}, new_media_isrcs))
         else:
             target_isrcs.extend(
-                item for item in new_media_isrcs
+                item
+                for item in new_media_isrcs
                 if all(existing != item[0] for existing, _ in target_isrcs)
             )
     for _, isrcs in entries:
@@ -152,7 +182,8 @@ def store_spotify_data(
     else:
         raise ValueError("streamingData must be a list")
     spotify_entries = [
-        item for item in streaming_data
+        item
+        for item in streaming_data
         if is_mapping(item) and item.get("streamingService") == "spotify"
     ]
     if spotify_entries:
@@ -169,13 +200,15 @@ def store_spotify_data(
             spotify_entry["isrc"] = isrc
             changed = True
     else:
-        streaming_data.append({
-            "streamingService": "spotify",
-            "trackUrl": track_url,
-            "trackId": track_id,
-            "apiData": api_data,
-            "isrc": isrc,
-        })
+        streaming_data.append(
+            {
+                "streamingService": "spotify",
+                "trackUrl": track_url,
+                "trackId": track_id,
+                "apiData": api_data,
+                "isrc": isrc,
+            }
+        )
         changed = True
     if changed:
         identifiers_value = document.get("trackIdData")

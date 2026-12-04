@@ -1,5 +1,5 @@
 """
-Fill AcoustID recordings in track YAML mediaFileData with MusicBrainz details.
+Look up AcoustID recording IDs and save MusicBrainz details in track identifiers.
 """
 
 import argparse
@@ -20,7 +20,11 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from mediascripts.acoustid.acoustid import YAML_ERRORS, is_list, is_mapping, track_files
-from mediascripts.acoustid.recording_yaml import load_track, normalize_isrcs
+from mediascripts.acoustid.recording_yaml import (
+    load_track,
+    normalize_isrcs,
+    track_recordings,
+)
 from mediascripts.track.track_yaml.track_yaml_common import (
     TextWriter,
     save_yaml_atomically,
@@ -216,34 +220,6 @@ def acoustid_recordings(document: dict[str, object], path: Path) -> list[str]:
                     continue
                 recordings.append(cast(str, recording_id))
     return recordings
-
-
-def track_recordings(
-    document: dict[str, object],
-) -> tuple[
-    dict[str, object], dict[str, object], list[object], dict[str, dict[str, object]]
-]:
-    track: object = document.get("trackIdData")
-    if track is None:
-        track = {}
-    if not is_mapping(track):
-        raise ValueError("trackIdData must be a mapping")
-    music: object = track.get("musicBrainzData")
-    if music is None:
-        music = {}
-    if not is_mapping(music):
-        raise ValueError("musicBrainzData must be a mapping")
-    entries: object = music.get("recordings")
-    if entries is None:
-        entries = []
-    if not is_list(entries):
-        raise ValueError("musicBrainzData recordings must be a list")
-    by_id: dict[str, dict[str, object]] = {}
-    for entry in entries:
-        if not is_mapping(entry) or not isinstance(entry.get("id"), str):
-            raise ValueError("musicBrainzData recordings must have string IDs")
-        by_id.setdefault(cast(str, entry["id"]).lower(), entry)
-    return track, music, entries, by_id
 
 
 def copy_without_anchors(value: object) -> object:

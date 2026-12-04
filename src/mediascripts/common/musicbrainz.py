@@ -10,7 +10,7 @@ from urllib.request import Request, urlopen
 
 from mediascan.types.track.track_yaml_file_validator import is_mapping
 
-from mediascripts.acoustid.find_musicbrainz_recordings_from_acoustid_results import (
+from mediascripts.musicbrainz.musicbrainz_recordings_from_acoustid_results import (
     MIN_SLEEP,
     USER_AGENT,
 )

@@ -1,7 +1,9 @@
+import json
 import logging
 import shlex
 import sys
 from copy import deepcopy
+from io import BytesIO
 from pathlib import Path
 from typing import Protocol, TypedDict, cast
 from unittest.mock import MagicMock, call
@@ -10,6 +12,7 @@ import pytest
 import requests
 
 from mediascripts.common.yaml import create_yaml
+from mediascripts.acoustid import acoustid
 from mediascripts.spotify import client as spotify_api
 from mediascripts.spotify import spotify, track_yaml
 
@@ -23,8 +26,12 @@ def test_get_access_token_returns_valid_token(monkeypatch: pytest.MonkeyPatch) -
     assert post.call_args.kwargs["timeout"] == 30
 
 
-@pytest.mark.parametrize("payload", [[], {}, {"access_token": None}, {"access_token": 123}])
-def test_get_access_token_rejects_invalid_payload(monkeypatch: pytest.MonkeyPatch, payload: object) -> None:
+@pytest.mark.parametrize(
+    "payload", [[], {}, {"access_token": None}, {"access_token": 123}]
+)
+def test_get_access_token_rejects_invalid_payload(
+    monkeypatch: pytest.MonkeyPatch, payload: object
+) -> None:
     post = MagicMock()
     post.return_value.status_code = 200
     post.return_value.json.return_value = payload
@@ -33,7 +40,9 @@ def test_get_access_token_rejects_invalid_payload(monkeypatch: pytest.MonkeyPatc
         spotify_api.get_access_token("client", "secret")
 
 
-def test_get_track_by_isrc_returns_validated_tracks(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_get_track_by_isrc_returns_validated_tracks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     get = MagicMock()
     get.return_value.status_code = 200
     get.return_value.json.return_value = RAW_API_RESPONSE
@@ -45,15 +54,29 @@ def test_get_track_by_isrc_returns_validated_tracks(monkeypatch: pytest.MonkeyPa
 
 
 INVALID_SEARCH_PAYLOADS: list[object] = [
-    [], {}, {"tracks": []}, {"tracks": {"items": {}}}, {"tracks": {"items": [None]}},
-    {"tracks": {"items": [{"name": "Song", "id": 12, "external_urls": {"spotify": "url"}}]}},
+    [],
+    {},
+    {"tracks": []},
+    {"tracks": {"items": {}}},
+    {"tracks": {"items": [None]}},
+    {
+        "tracks": {
+            "items": [{"name": "Song", "id": 12, "external_urls": {"spotify": "url"}}]
+        }
+    },
     {"tracks": {"items": [{"name": "Song", "id": "id", "external_urls": {}}]}},
-    {"tracks": {"items": [{"name": "Song", "id": None, "external_urls": {"spotify": "url"}}]}},
+    {
+        "tracks": {
+            "items": [{"name": "Song", "id": None, "external_urls": {"spotify": "url"}}]
+        }
+    },
 ]
 
 
 @pytest.mark.parametrize("payload", INVALID_SEARCH_PAYLOADS)
-def test_get_track_by_isrc_rejects_invalid_payload(monkeypatch: pytest.MonkeyPatch, payload: object) -> None:
+def test_get_track_by_isrc_rejects_invalid_payload(
+    monkeypatch: pytest.MonkeyPatch, payload: object
+) -> None:
     get = MagicMock()
     get.return_value.status_code = 200
     get.return_value.json.return_value = payload
@@ -220,6 +243,74 @@ def test_acoustid_isrcs_create_streaming_entry_when_track_ids_are_absent(
     assert fpcalc_data["fingerprint"] == "example"
 
 
+def test_musicbrainz_track_recordings_supply_spotify_isrcs(
+    track: Path,
+    api: tuple[MagicMock, MagicMock],
+) -> None:
+    track.write_text(
+        CORE
+        + "trackIdData:\n  musicBrainzData:\n    recordings:\n"
+        + "      - id: recording\n        isrcs: [USABC9500001]\n"
+        + "mediaFileData:\n  - acoustidData:\n      results:\n"
+        + "        - recordings: [recording]\n"
+    )
+    assert spotify.run(specific_file=track)
+    document = load(track)
+    identifiers = entries(document)[0]
+    assert identifiers["musicBrainzData"] == {
+        "recordings": [{"id": "recording", "isrcs": ["USABC9500001"]}]
+    }
+    assert spotify_entry(identifiers)["isrc"] == "USABC9500001"
+    api[1].assert_called_once_with("USABC9500001", "access-token")
+
+
+def test_spotify_uses_recordings_saved_by_acoustid(
+    track: Path,
+    api: tuple[MagicMock, MagicMock],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Response(BytesIO):
+        status = 200
+
+    track.write_text(
+        CORE + "mediaFileData: [{fpcalcData: {duration: 123, fingerprint: example}}]\n"
+    )
+    response = {
+        "status": "ok",
+        "results": [
+            {
+                "id": "match",
+                "score": 0.9,
+                "recordings": [
+                    {"id": "recording", "isrcs": ["USABC9500001"]},
+                ],
+            }
+        ],
+    }
+    monkeypatch.setattr(
+        acoustid,
+        "urlopen",
+        MagicMock(return_value=Response(json.dumps(response).encode())),
+    )
+    assert acoustid.run("test-key", specific_file=track)
+    assert spotify.run(specific_file=track)
+    document = load(track)
+    identifiers = entries(document)[0]
+    assert identifiers["musicBrainzData"] == {
+        "recordings": [{"id": "recording", "isrcs": ["USABC9500001"]}]
+    }
+    assert spotify_entry(identifiers)["isrc"] == "USABC9500001"
+    media = document["mediaFileData"]
+    assert spotify.is_list(media) and spotify.is_mapping(media[0])
+    acoustid_data = media[0]["acoustidData"]
+    assert spotify.is_mapping(acoustid_data) and spotify.is_list(
+        acoustid_data["results"]
+    )
+    assert spotify.is_mapping(acoustid_data["results"][0])
+    assert acoustid_data["results"][0]["recordings"] == ["recording"]
+    api[1].assert_called_once_with("USABC9500001", "access-token")
+
+
 def test_dry_run_retains_proposal_and_does_not_touch_source_or_backup(
     track: Path,
     api: tuple[MagicMock, MagicMock],
@@ -233,21 +324,27 @@ def test_dry_run_retains_proposal_and_does_not_touch_source_or_backup(
     command = shlex.split(capsys.readouterr().out)
     proposal = Path(command[2])
     assert command[:2] == ["meld", str(track)]
-    assert f"Diff command: meld {shlex.quote(str(track.resolve()))} {shlex.quote(str(proposal))}" in caplog.text
+    assert (
+        f"Diff command: meld {shlex.quote(str(track.resolve()))} {shlex.quote(str(proposal))}"
+        in caplog.text
+    )
     assert spotify_entry(entries(load(proposal))[0])["trackId"] == "track-id"
     assert track.read_text() == TRACK
     assert backup.read_text() == "existing backup"
 
 
 def test_offline_needs_no_credentials_and_never_calls_api(
-    track: Path, api: tuple[MagicMock, MagicMock], monkeypatch: pytest.MonkeyPatch,
+    track: Path,
+    api: tuple[MagicMock, MagicMock],
+    monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     monkeypatch.delenv("SPOTIFY_API_CLIENT_ID")
     monkeypatch.delenv("SPOTIFY_API_CLIENT_SECRET")
     assert spotify.run(specific_file=track, dry_run=True, offline=True, overwrite=True)
     assert capsys.readouterr().out.splitlines() == [
-        spotify.search_url("USABC9500002"), spotify.search_url("USABC9500001")
+        spotify.search_url("USABC9500002"),
+        spotify.search_url("USABC9500001"),
     ]
     for mock in api:
         mock.assert_not_called()
@@ -257,8 +354,12 @@ def test_offline_needs_no_credentials_and_never_calls_api(
     assert not track.with_name(track.name + ".bak").exists()
 
 
-def test_nested_isrcs_and_first_result(track: Path, api: tuple[MagicMock, MagicMock]) -> None:
-    track.write_text(TRACK.replace("        isrc: USABC9500001\n", "        isrc: ''\n"))
+def test_nested_isrcs_and_first_result(
+    track: Path, api: tuple[MagicMock, MagicMock]
+) -> None:
+    track.write_text(
+        TRACK.replace("        isrc: USABC9500001\n", "        isrc: ''\n")
+    )
     second = deepcopy(MATCH)
     second["id"] = "second"
     api[1].return_value = [MATCH, second]
@@ -267,7 +368,41 @@ def test_nested_isrcs_and_first_result(track: Path, api: tuple[MagicMock, MagicM
     api[1].assert_called_once_with("USABC9500002", "access-token")
 
 
-def test_falls_back_to_next_isrc_after_no_match(track: Path, api: tuple[MagicMock, MagicMock]) -> None:
+def test_musicbrainz_isrcs_are_deduplicated_with_streaming_data() -> None:
+    document: dict[str, object] = {
+        "trackIdData": {
+            "musicBrainzData": {
+                "recordings": [
+                    {"id": "one", "isrcs": [" us-abc-95-00001 ", "GBBBL9600109"]},
+                    {"id": "two", "isrcs": ["USABC9500001", "gb-bbl-96-00109"]},
+                ]
+            },
+            "streamingData": [
+                {
+                    "streamingService": "apple-music",
+                    "trackUrl": "url",
+                    "trackId": "one",
+                    "apiData": None,
+                    "isrc": "USABC9500001",
+                }
+            ],
+        },
+        "mediaFileData": [
+            {"acoustidData": {"results": [{"recordings": ["one", "two"]}]}}
+        ],
+    }
+    original = deepcopy(document)
+    prepared = track_yaml.identifier_entries(document, Path("track.yml"))
+    assert [isrc for _, values in prepared for isrc, _ in values] == [
+        "USABC9500001",
+        "GBBBL9600109",
+    ]
+    assert document == original
+
+
+def test_falls_back_to_next_isrc_after_no_match(
+    track: Path, api: tuple[MagicMock, MagicMock]
+) -> None:
     api[1].side_effect = [[], [MATCH]]
     assert spotify.run(specific_file=track)
     assert api[1].call_count == 2
@@ -301,7 +436,8 @@ def test_deduplicates_normalized_isrcs_before_lookup(
     prepared = track_yaml.identifier_entries(load(track), track)
     assert len(prepared) == 1
     assert [isrc for _, isrcs in prepared for isrc, _ in isrcs] == [
-        "USABC9500001", "GBBBL9600109",
+        "USABC9500001",
+        "GBBBL9600109",
     ]
     for mock in api:
         mock.assert_not_called()
@@ -310,7 +446,8 @@ def test_deduplicates_normalized_isrcs_before_lookup(
     assert spotify.run(specific_file=track)
 
     assert [call.args[0] for call in api[1].call_args_list] == [
-        "USABC9500001", "GBBBL9600109",
+        "USABC9500001",
+        "GBBBL9600109",
     ]
     assert track.read_text() == original
 
@@ -351,7 +488,9 @@ def test_empty_search_responses_try_remaining_isrcs_with_delay(
         return response
 
     search = MagicMock(side_effect=get)
-    monkeypatch.setattr(spotify_api, "get_access_token", MagicMock(return_value="access-token"))
+    monkeypatch.setattr(
+        spotify_api, "get_access_token", MagicMock(return_value="access-token")
+    )
     monkeypatch.setattr(spotify_api.requests, "get", search)
     monkeypatch.setattr(spotify_api.time, "monotonic", lambda: now)
     monkeypatch.setattr(spotify_api.time, "sleep", wait)
@@ -360,25 +499,34 @@ def test_empty_search_responses_try_remaining_isrcs_with_delay(
         assert spotify.run(specific_file=track, sleep=sleep)
 
     assert [call.kwargs["params"]["q"] for call in search.call_args_list] == [
-        "isrc:USABC9500001", "isrc:GBBBL9600109", "isrc:AUSABC9500001",
+        "isrc:USABC9500001",
+        "isrc:GBBBL9600109",
+        "isrc:AUSABC9500001",
     ]
-    assert [later - earlier for earlier, later in zip(request_times, request_times[1:])] == (
-        pytest.approx([sleep, sleep])
+    assert [
+        later - earlier for earlier, later in zip(request_times, request_times[1:])
+    ] == (pytest.approx([sleep, sleep]))
+    assert (
+        "No Spotify match for GBBBL9600109; 1 ISRC(s) remaining to try" in caplog.text
     )
-    assert "No Spotify match for GBBBL9600109; 1 ISRC(s) remaining to try" in caplog.text
     if last_isrc_matches:
         assert spotify_entry(entries(load(track))[0])["isrc"] == "AUSABC9500001"
     else:
         assert track.read_text() == original
         assert not track.with_name(track.name + ".bak").exists()
-        assert "No Spotify match for AUSABC9500001; 0 ISRC(s) remaining to try" in caplog.text
+        assert (
+            "No Spotify match for AUSABC9500001; 0 ISRC(s) remaining to try"
+            in caplog.text
+        )
 
 
 def test_isrc_lookup_prefers_us_codes_before_aus_codes(
     track: Path, api: tuple[MagicMock, MagicMock]
 ) -> None:
     track.write_text(
-        TRACK.replace("        isrc: USABC9500001\n", "        isrc: AUSABC9500001\n").replace(
+        TRACK.replace(
+            "        isrc: USABC9500001\n", "        isrc: AUSABC9500001\n"
+        ).replace(
             "[USABC9500001, USABC9500002]",
             "[AUSABC9500001, USABC9500001]",
         )
@@ -395,7 +543,9 @@ def test_isrc_lookup_prefers_us_codes_before_aus_codes(
     )
 
 
-def test_existing_complete_entry_skips_unless_forced(track: Path, api: tuple[MagicMock, MagicMock]) -> None:
+def test_existing_complete_entry_skips_unless_forced(
+    track: Path, api: tuple[MagicMock, MagicMock]
+) -> None:
     assert spotify.run(specific_file=track)
     original = track.read_text()
     api[1].reset_mock()
@@ -436,7 +586,9 @@ def test_incomplete_entries_preserve_existing_values_unless_forced(
 
 
 @pytest.mark.parametrize("source", ["isrc: ''", "isrc: null"])
-def test_no_isrc_means_no_write(track: Path, api: tuple[MagicMock, MagicMock], source: str) -> None:
+def test_no_isrc_means_no_write(
+    track: Path, api: tuple[MagicMock, MagicMock], source: str
+) -> None:
     track.write_text(
         CORE
         + "trackIdData:\n  streamingData:\n      - streamingService: spotify\n"
@@ -451,7 +603,9 @@ def test_no_isrc_means_no_write(track: Path, api: tuple[MagicMock, MagicMock], s
     api[1].assert_not_called()
 
 
-def test_no_match_does_not_clear_existing_fields(track: Path, api: tuple[MagicMock, MagicMock]) -> None:
+def test_no_match_does_not_clear_existing_fields(
+    track: Path, api: tuple[MagicMock, MagicMock]
+) -> None:
     track.write_text(
         TRACK.replace(
             "        isrc: USABC9500001\n",
@@ -487,22 +641,31 @@ def test_collection_discovery_count_and_cache(
     second.write_text(TRACK)
     monkeypatch.setenv("MOONGAS_COLLECTION_ROOTDIR", str(tmp_path))
     assert spotify.run(count=1)
-    assert sum("streamingService: spotify" in path.read_text() for path in (first, second)) == 1
+    assert (
+        sum("streamingService: spotify" in path.read_text() for path in (first, second))
+        == 1
+    )
     assert spotify.run()
-    assert all("streamingService: spotify" in path.read_text() for path in (first, second))
+    assert all(
+        "streamingService: spotify" in path.read_text() for path in (first, second)
+    )
     assert (library / "artist.yml").read_text() == TRACK
     api[1].reset_mock()
     assert spotify.run(specific_dir=library, force=True)
     api[1].assert_called_once()
 
 
-def test_count_zero_does_not_authenticate(track: Path, api: tuple[MagicMock, MagicMock]) -> None:
+def test_count_zero_does_not_authenticate(
+    track: Path, api: tuple[MagicMock, MagicMock]
+) -> None:
     assert spotify.run(specific_file=track, count=0)
     api[0].assert_not_called()
     api[1].assert_not_called()
 
 
-def test_retries_and_failure_cache(track: Path, api: tuple[MagicMock, MagicMock]) -> None:
+def test_retries_and_failure_cache(
+    track: Path, api: tuple[MagicMock, MagicMock]
+) -> None:
     track.write_text(
         TRACK.replace(
             "mediaFileData:\n",
@@ -544,10 +707,14 @@ def test_http_retry_refresh_and_backoff(
 ) -> None:
     monkeypatch.setattr(spotify_api.time, "monotonic", lambda: 100.0)
     api[1].side_effect = [spotify_api.SpotifyHTTPError(status, 8), [MATCH]]
-    client = spotify_api.SpotifyClient("client-credential", "secret-credential", spotify_api.MIN_SLEEP)
+    client = spotify_api.SpotifyClient(
+        "client-credential", "secret-credential", spotify_api.MIN_SLEEP
+    )
     assert client.lookup("USABC9500001") == [MATCH]
     assert api[0].call_count == (2 if status == 401 else 1)
-    delays = [call.args[0] for call in cast(MagicMock, spotify_api.time.sleep).call_args_list]
+    delays = [
+        call.args[0] for call in cast(MagicMock, spotify_api.time.sleep).call_args_list
+    ]
     assert max(delays) >= (8 if status == 429 else spotify.MIN_SLEEP)
     if status == 503:
         assert max(delays) >= spotify.MIN_SLEEP + 0.5
@@ -558,18 +725,24 @@ def test_http_retry_refresh_and_backoff(
 
 def test_authentication_retries(api: tuple[MagicMock, MagicMock]) -> None:
     api[0].side_effect = [requests.Timeout("timeout"), "access-token"]
-    assert spotify_api.SpotifyClient("client-credential", "secret-credential", spotify_api.MIN_SLEEP).lookup("USABC9500001")
+    assert spotify_api.SpotifyClient(
+        "client-credential", "secret-credential", spotify_api.MIN_SLEEP
+    ).lookup("USABC9500001")
     assert api[0].call_count == 2
 
 
 def test_permanent_http_error_is_not_retried(api: tuple[MagicMock, MagicMock]) -> None:
     api[1].side_effect = spotify_api.SpotifyHTTPError(403)
     with pytest.raises(ValueError, match="Giving up"):
-        spotify_api.SpotifyClient("client-credential", "secret-credential", spotify_api.MIN_SLEEP).lookup("USABC9500001")
+        spotify_api.SpotifyClient(
+            "client-credential", "secret-credential", spotify_api.MIN_SLEEP
+        ).lookup("USABC9500001")
     api[1].assert_called_once()
 
 
-def test_concurrent_edit_is_not_overwritten(track: Path, api: tuple[MagicMock, MagicMock]) -> None:
+def test_concurrent_edit_is_not_overwritten(
+    track: Path, api: tuple[MagicMock, MagicMock]
+) -> None:
     def edit(*args: object) -> list[spotify_api.SpotifyTrack]:
         track.write_text(TRACK + "concurrent: change\n")
         return [MATCH]
@@ -580,7 +753,9 @@ def test_concurrent_edit_is_not_overwritten(track: Path, api: tuple[MagicMock, M
     assert not track.with_name(track.name + ".bak").exists()
 
 
-def test_malformed_yaml_is_not_restored_or_repaired(track: Path, api: tuple[MagicMock, MagicMock]) -> None:
+def test_malformed_yaml_is_not_restored_or_repaired(
+    track: Path, api: tuple[MagicMock, MagicMock]
+) -> None:
     backup = track.with_name(track.name + ".bak")
     backup.write_text(TRACK)
     track.write_text("trackData: *undefined\n")
@@ -590,14 +765,19 @@ def test_malformed_yaml_is_not_restored_or_repaired(track: Path, api: tuple[Magi
     api[1].assert_not_called()
 
 
-@pytest.mark.parametrize("content", [
-    "trackData: []\n",
-    CORE + "trackIdData: []\n",
-    CORE + "trackIdData: invalid\n",
-    CORE + "trackIdData: {unknownId: value}\n",
-    CORE + "trackIdData: {streamingData: [{streamingService: spotify, trackUrl: 12}]}\n",
-    CORE + "mediaFileData: [{acoustidData: {results: [{recordings: [{isrcs: wrong}]}]}}]\n",
-])
+@pytest.mark.parametrize(
+    "content",
+    [
+        "trackData: []\n",
+        CORE + "trackIdData: []\n",
+        CORE + "trackIdData: invalid\n",
+        CORE + "trackIdData: {unknownId: value}\n",
+        CORE
+        + "trackIdData: {streamingData: [{streamingService: spotify, trackUrl: 12}]}\n",
+        CORE
+        + "mediaFileData: [{acoustidData: {results: [{recordings: [{isrcs: wrong}]}]}}]\n",
+    ],
+)
 def test_invalid_track_schema_fails_without_writes(
     track: Path, api: tuple[MagicMock, MagicMock], content: str
 ) -> None:
@@ -614,7 +794,11 @@ class RunOptions(TypedDict, total=False):
 
 
 INVALID_OPTIONS: list[RunOptions] = [
-    {"count": -1}, {"sleep": 0}, {"sleep": float("nan")}, {"sleep": float("inf")}, {"offline": True},
+    {"count": -1},
+    {"sleep": 0},
+    {"sleep": float("nan")},
+    {"sleep": float("inf")},
+    {"offline": True},
 ]
 
 
@@ -630,15 +814,22 @@ def test_missing_credentials(track: Path, monkeypatch: pytest.MonkeyPatch) -> No
         spotify.run(specific_file=track)
 
 
-@pytest.mark.parametrize("args", [["--offline"], ["--count", "-1"], ["--sleep", "0"], ["--file", "a", "--dir", "b"]])
-def test_cli_rejects_invalid_options(monkeypatch: pytest.MonkeyPatch, args: list[str]) -> None:
+@pytest.mark.parametrize(
+    "args",
+    [["--offline"], ["--count", "-1"], ["--sleep", "0"], ["--file", "a", "--dir", "b"]],
+)
+def test_cli_rejects_invalid_options(
+    monkeypatch: pytest.MonkeyPatch, args: list[str]
+) -> None:
     monkeypatch.setattr(sys, "argv", ["spotify", *args])
     with pytest.raises(SystemExit) as error:
         spotify.main()
     assert error.value.code == 2
 
 
-def test_main_exit_status(track: Path, api: tuple[MagicMock, MagicMock], monkeypatch: pytest.MonkeyPatch) -> None:
+def test_main_exit_status(
+    track: Path, api: tuple[MagicMock, MagicMock], monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setattr(sys, "argv", ["spotify", "--file", str(track)])
     assert spotify.main() == 0
     api[1].side_effect = ValueError("unavailable")
@@ -654,8 +845,14 @@ def test_authentication_body_and_secrets_are_not_logged(
     post.return_value.json.return_value = {"access_token": "private-token"}
     monkeypatch.setattr(spotify_api.requests, "post", post)
     with caplog.at_level(logging.INFO):
-        assert spotify_api.get_access_token("private-client", "private-secret") == "private-token"
-    assert not any(secret in caplog.text for secret in ("private-client", "private-secret", "private-token"))
+        assert (
+            spotify_api.get_access_token("private-client", "private-secret")
+            == "private-token"
+        )
+    assert not any(
+        secret in caplog.text
+        for secret in ("private-client", "private-secret", "private-token")
+    )
 
 
 @pytest.mark.parametrize("status", [400, 401, 403, 429, 500, 503])
@@ -676,10 +873,15 @@ def test_search_http_errors_are_not_successful_empty_results(
 def test_request_errors_redact_credentials(
     track: Path, api: tuple[MagicMock, MagicMock], caplog: pytest.LogCaptureFixture
 ) -> None:
-    api[1].side_effect = requests.ConnectionError("client-credential secret-credential access-token")
+    api[1].side_effect = requests.ConnectionError(
+        "client-credential secret-credential access-token"
+    )
     with caplog.at_level(logging.INFO):
         assert not spotify.run(specific_file=track)
-    assert not any(secret in caplog.text for secret in ("client-credential", "secret-credential", "access-token"))
+    assert not any(
+        secret in caplog.text
+        for secret in ("client-credential", "secret-credential", "access-token")
+    )
 
 
 def test_real_request_flow(
@@ -687,7 +889,10 @@ def test_real_request_flow(
 ) -> None:
     post = MagicMock()
     post.return_value.status_code = 200
-    post.return_value.json.return_value = {"access_token": "private-token", "expires_in": 3600}
+    post.return_value.json.return_value = {
+        "access_token": "private-token",
+        "expires_in": 3600,
+    }
     get = MagicMock()
     get.return_value.status_code = 200
     get.return_value.json.return_value = RAW_API_RESPONSE
@@ -703,7 +908,9 @@ def test_real_request_flow(
     assert "Spotify raw response JSON" in caplog.text
 
 
-def test_normalizes_query_without_changing_isrcs(track: Path, api: tuple[MagicMock, MagicMock]) -> None:
+def test_normalizes_query_without_changing_isrcs(
+    track: Path, api: tuple[MagicMock, MagicMock]
+) -> None:
     track.write_text(
         CORE
         + "trackIdData:\n  streamingData:\n      - {streamingService: apple-music, trackUrl: url, trackId: id, apiData: null, isrc: ' us-abc-95-00001 '}\n"
@@ -713,10 +920,14 @@ def test_normalizes_query_without_changing_isrcs(track: Path, api: tuple[MagicMo
     assert spotify_entry(entries(load(track))[0])["isrc"] == " us-abc-95-00001 "
 
 
-def test_yaml_aliases_cannot_change_unrelated_fields(track: Path, api: tuple[MagicMock, MagicMock]) -> None:
-    track.write_text(CORE + "customIdentifiers: &identifiers\n  streamingData: &entries\n"
-                     "      - {streamingService: apple-music, trackUrl: url, trackId: id, apiData: null, isrc: USABC9500001}\n"
-                     "customEntry: *entries\ntrackIdData: *identifiers\n")
+def test_yaml_aliases_cannot_change_unrelated_fields(
+    track: Path, api: tuple[MagicMock, MagicMock]
+) -> None:
+    track.write_text(
+        CORE + "customIdentifiers: &identifiers\n  streamingData: &entries\n"
+        "      - {streamingService: apple-music, trackUrl: url, trackId: id, apiData: null, isrc: USABC9500001}\n"
+        "customEntry: *entries\ntrackIdData: *identifiers\n"
+    )
     before = load(track)
     assert spotify.run(specific_file=track)
     after = load(track)
@@ -727,14 +938,18 @@ def test_yaml_aliases_cannot_change_unrelated_fields(track: Path, api: tuple[Mag
 
 def test_empty_results_are_cached(api: tuple[MagicMock, MagicMock]) -> None:
     api[1].return_value = []
-    client = spotify_api.SpotifyClient("client-credential", "secret-credential", spotify_api.MIN_SLEEP)
+    client = spotify_api.SpotifyClient(
+        "client-credential", "secret-credential", spotify_api.MIN_SLEEP
+    )
     assert client.lookup("USABC9500001") == []
     assert client.lookup("USABC9500001") == []
     api[1].assert_called_once()
 
 
 @pytest.mark.parametrize("header", ["NaN", "inf", "-1", "invalid"])
-def test_invalid_retry_after_is_logged(header: str, caplog: pytest.LogCaptureFixture) -> None:
+def test_invalid_retry_after_is_logged(
+    header: str, caplog: pytest.LogCaptureFixture
+) -> None:
     response = requests.Response()
     response.status_code = 429
     response.headers["Retry-After"] = header

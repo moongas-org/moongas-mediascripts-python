@@ -1,4 +1,4 @@
-"""Look up track YAML media-file fingerprints and save full AcoustID responses."""
+"""Look up fingerprints and save AcoustID matches and MusicBrainz recordings."""
 
 import argparse
 import json
@@ -18,7 +18,13 @@ from urllib.request import Request, urlopen
 
 from ruamel.yaml.error import YAMLError
 
-from mediascripts.acoustid.recording_yaml import is_list, is_mapping, load_track, normalize_isrcs
+from mediascripts.acoustid.recording_yaml import (
+    is_list,
+    is_mapping,
+    load_track,
+    normalize_isrcs,
+    track_recordings,
+)
 
 from mediascripts.track.track_yaml.track_yaml_common import (
     TextWriter,
@@ -152,10 +158,70 @@ def validate_response(result: Mapping[str, object]) -> None:
             isrcs = recording.get("isrcs")
             if isrcs is None:
                 continue
-            if not is_list(isrcs) or not all(isinstance(isrc, str) and isrc for isrc in isrcs):
+            if not is_list(isrcs) or not all(
+                isinstance(isrc, str) and isrc for isrc in isrcs
+            ):
                 raise ValueError(
                     "AcoustID recording ISRCs must be a list of non-empty strings"
                 )
+
+
+def store_recording_ids(document: dict[str, object], result: dict[str, object]) -> bool:
+    matches = result["results"]
+    if not is_list(matches):
+        raise ValueError("AcoustID results must be a list")
+    track, music, entries, by_id = track_recordings(document)
+    changed = False
+    for match in matches:
+        if not is_mapping(match):
+            raise ValueError("AcoustID results must be mappings")
+        recordings = match.get("recordings", [])
+        if not is_list(recordings):
+            raise ValueError("AcoustID recordings must be a list")
+        ids: list[str] = []
+        for recording in recordings:
+            if not is_mapping(recording) or not isinstance(recording.get("id"), str):
+                raise ValueError("AcoustID recording must have a string ID")
+            recording_id = cast(str, recording["id"])
+            ids.append(recording_id)
+            existing = by_id.get(recording_id.lower())
+            if existing is None and len(recording) > 1:
+                existing = dict(recording)
+                entries.append(existing)
+                by_id[recording_id.lower()] = existing
+                changed = True
+            elif existing is not None:
+                for key, value in recording.items():
+                    if key == "isrcs" and is_list(value) and is_list(existing.get(key)):
+                        current = cast(list[object], existing[key])
+                        known = {
+                            item.strip().replace("-", "").upper()
+                            for item in current
+                            if isinstance(item, str)
+                        }
+                        for item in value:
+                            if isinstance(item, str):
+                                normalized = item.strip().replace("-", "").upper()
+                                if normalized not in known:
+                                    current.append(item)
+                                    known.add(normalized)
+                                    changed = True
+                        continue
+                    if key != "id" and (
+                        key not in existing
+                        or (
+                            existing[key] in (None, "", [])
+                            and value not in (None, "", [])
+                        )
+                    ):
+                        existing[key] = value
+                        changed = True
+        match["recordings"] = ids
+    if changed:
+        music["recordings"] = entries
+        track["musicBrainzData"] = music
+        document["trackIdData"] = track
+    return changed
 
 
 def fingerprint_entries(
@@ -327,6 +393,7 @@ def run(
                         time.sleep(delay)
                 last_request = time.monotonic()
                 result = lookup(api_key, duration, fingerprint)
+                changed = store_recording_ids(document, result) or changed
                 if entry.get("acoustidData") != result:
                     entry["acoustidData"] = result
                     changed = True

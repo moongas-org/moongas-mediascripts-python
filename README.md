@@ -384,12 +384,13 @@ request URL the script would have sent is printed to stdout, with the API key
 replaced by `[REDACTED]`, and no sleeping, proposals, or file changes occur.
 `--count` and the existing-`acoustidData` skip still apply.
 
-The successful API response is saved as `acoustidData` (the YAML spelling of
-`MediaFileData.acoustid_data`) alongside `fpcalcData` in the matching
-`mediaFileData` entry. ISRC lists are written independently, without YAML anchors
-or aliases. Strings use the YAML writer's normal quoting rules. Only this portion is updated; existing metadata,
-fingerprints, legacy identifier lists, other entries, and YAML comments are
-preserved. `track-yaml-auto-populate` accepts and preserves this response.
+The successful response is saved as `acoustidData` alongside `fpcalcData` in the
+matching `mediaFileData` entry, with recording IDs as strings. Returned recording
+details are merged into `trackIdData.musicBrainzData.recordings`, preserving
+existing populated fields and combining distinct ISRCs without duplicate
+recordings. ISRC lists are written independently, without YAML anchors or
+aliases. Existing metadata, fingerprints, other entries, and YAML comments are
+preserved. `track-yaml-auto-populate` accepts and preserves this data.
 Changed
 files are saved atomically with an original-content `.bak` backup, and a
 shell-quoted `meld` command compares the backup against the modified file.
@@ -429,7 +430,7 @@ collected and processed in random order rather than traversal order. The count
 limits eligible track files, not individual ISRC requests.
 
 ISRCs are collected from `trackIdData.streamingData[]` and
-`mediaFileData[].acoustidData.results[].recordings[].isrcs`, deduplicated, and
+`trackIdData.musicBrainzData.recordings[].isrcs`, deduplicated, and
 searched in reverse alphabetical order (`US...` before `AUS...`). Search values
 are trimmed, uppercased, and stripped of hyphens without changing source ISRCs.
 An empty `tracks.items` response advances to the next ISRC after the normal
@@ -437,9 +438,8 @@ request-spacing delay, until a match is found or all candidates are exhausted.
 The first ISRC returning a match wins; if Spotify returns multiple tracks, the
 first result is used. A `streamingData` entry with `streamingService: spotify`,
 `trackId`, `trackUrl`, the complete search response in `apiData`, and the source
-`isrc` is added to the scalar `trackIdData` mapping. If ISRCs are available only
-in `mediaFileData`, they are associated with that mapping, which is created if
-needed.
+`isrc` is added to the scalar `trackIdData` mapping. Legacy ISRCs embedded in
+AcoustID recordings are also accepted, and the mapping is created if needed.
 Spotify response payloads, track metadata, and source ISRC values are not
 modified. Malformed YAML is reported, not restored from backups, so unrelated
 fields cannot be changed through automatic recovery.
@@ -473,7 +473,7 @@ the populated-entry skip, so combine it with `--force` when needed.
 
 ### MusicBrainz recording details
 
-Run `find-musicbrainz-recordings-from-acoustid-results` after `acoustid` to look
+Run `musicbrainz-recordings-from-acoustid-results` after `acoustid` to look
 up recording IDs and save MusicBrainz details in
 `trackIdData.musicBrainzData.recordings`. AcoustID result recordings contain
 only ID strings. Legacy embedded recording objects are migrated to the track
@@ -483,11 +483,11 @@ optional `MusicBrainzRecording` fields include
 (from MusicBrainz `first-release-date`), and `isrcs`:
 
 ```bash
-find-musicbrainz-recordings-from-acoustid-results                         # all track YAML files under $MOONGAS_COLLECTION_ROOTDIR/data
-find-musicbrainz-recordings-from-acoustid-results --file "/path/to/01 - Track.yml" --dry-run
-find-musicbrainz-recordings-from-acoustid-results --dry-run --offline     # print request URLs without contacting MusicBrainz
-find-musicbrainz-recordings-from-acoustid-results --force --overwrite     # rewrite even when recording details are unchanged
-find-musicbrainz-recordings-from-acoustid-results --reverse --count 10    # start with the last eligible tracks in normal traversal order
+musicbrainz-recordings-from-acoustid-results                         # all track YAML files under $MOONGAS_COLLECTION_ROOTDIR/data
+musicbrainz-recordings-from-acoustid-results --file "/path/to/01 - Track.yml" --dry-run
+musicbrainz-recordings-from-acoustid-results --dry-run --offline     # print request URLs without contacting MusicBrainz
+musicbrainz-recordings-from-acoustid-results --force --overwrite     # rewrite even when recording details are unchanged
+musicbrainz-recordings-from-acoustid-results --reverse --count 10    # start with the last eligible tracks in normal traversal order
 ```
 
 It accepts the same `--file`, `--dir`, `-c/--count`, `-n/--dry-run`,
@@ -541,7 +541,7 @@ Both lookup scripts expand existing shared ISRC lists even when a recording's
 lookup would otherwise be skipped. Ordinary unquoted string lists are valid
 and do not need repair. Missing optional
 fields remain missing; an explicitly malformed ISRC value is logged and reset
-to `[]`, allowing `find-musicbrainz-recordings-from-acoustid-results` to look it up again. This repair does not consume
+to `[]`, allowing `musicbrainz-recordings-from-acoustid-results` to look it up again. This repair does not consume
 `--count` when no lookup is needed.
 
 If a track YAML cannot be parsed and its `.bak` is a loadable track document,

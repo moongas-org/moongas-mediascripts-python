@@ -41,6 +41,34 @@ def is_list(value: object) -> TypeGuard[list[object]]:
     return isinstance(value, list)
 
 
+def track_recordings(
+    document: dict[str, object],
+) -> tuple[
+    dict[str, object], dict[str, object], list[object], dict[str, dict[str, object]]
+]:
+    track: object = document.get("trackIdData")
+    if track is None:
+        track = {}
+    if not is_mapping(track):
+        raise ValueError("trackIdData must be a mapping")
+    music: object = track.get("musicBrainzData")
+    if music is None:
+        music = {}
+    if not is_mapping(music):
+        raise ValueError("musicBrainzData must be a mapping")
+    entries: object = music.get("recordings")
+    if entries is None:
+        entries = []
+    if not is_list(entries):
+        raise ValueError("musicBrainzData recordings must be a list")
+    by_id: dict[str, dict[str, object]] = {}
+    for entry in entries:
+        if not is_mapping(entry) or not isinstance(entry.get("id"), str):
+            raise ValueError("musicBrainzData recordings must have string IDs")
+        by_id.setdefault(cast(str, entry["id"]).lower(), entry)
+    return track, music, entries, by_id
+
+
 def load_track(path: Path, *, dry_run: bool) -> tuple[str, object, bool]:
     original = path.read_text(encoding="utf-8")
     yaml = track_yaml()
