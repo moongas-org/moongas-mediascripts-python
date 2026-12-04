@@ -10,6 +10,7 @@ import shlex
 import tempfile
 import time
 import uuid
+from copy import deepcopy
 from io import StringIO
 from pathlib import Path
 from collections.abc import Callable, Mapping
@@ -177,15 +178,13 @@ def is_recording_id(value: object) -> bool:
         return False
 
 
-def acoustid_recordings(
-    document: dict[str, object], path: Path
-) -> list[dict[str, object]]:
+def acoustid_recordings(document: dict[str, object], path: Path) -> list[str]:
     media_files: object = document.get("mediaFileData", [])
     if media_files is None:
         media_files = []
     if not is_list(media_files):
         raise ValueError("mediaFileData must be a list")
-    recordings: list[dict[str, object]] = []
+    recordings: list[str] = []
     for index, entry in enumerate(media_files):
         if not is_mapping(entry):
             raise ValueError("mediaFileData entries must be mappings")
@@ -204,18 +203,124 @@ def acoustid_recordings(
             if not is_list(matches):
                 raise ValueError("acoustidData recordings must be a list")
             for recording in matches:
-                if not is_mapping(recording):
-                    raise ValueError("acoustidData recordings must be mappings")
-                if not is_recording_id(recording.get("id")):
+                recording_id = (
+                    recording.get("id") if is_mapping(recording) else recording
+                )
+                if not is_recording_id(recording_id):
                     logger.warning(
                         "[%s] mediaFileData[%d]: invalid MusicBrainz recording ID %r; skipping",
                         path,
                         index,
-                        recording.get("id"),
+                        recording_id,
                     )
                     continue
-                recordings.append(recording)
+                recordings.append(cast(str, recording_id))
     return recordings
+
+
+def track_recordings(
+    document: dict[str, object],
+) -> tuple[
+    dict[str, object], dict[str, object], list[object], dict[str, dict[str, object]]
+]:
+    track = document.get("trackIdData")
+    if track is None:
+        track = {}
+    if not is_mapping(track):
+        raise ValueError("trackIdData must be a mapping")
+    music = track.get("musicBrainzData")
+    if music is None:
+        music = {}
+    if not is_mapping(music):
+        raise ValueError("musicBrainzData must be a mapping")
+    entries = music.get("recordings")
+    if entries is None:
+        entries = []
+    if not is_list(entries):
+        raise ValueError("musicBrainzData recordings must be a list")
+    by_id: dict[str, dict[str, object]] = {}
+    for entry in entries:
+        if not is_mapping(entry) or not isinstance(entry.get("id"), str):
+            raise ValueError("musicBrainzData recordings must have string IDs")
+        by_id.setdefault(cast(str, entry["id"]).lower(), entry)
+    return track, music, entries, by_id
+
+
+def copy_without_anchors(value: object) -> object:
+    copied = deepcopy(value)
+    seen: set[int] = set()
+
+    def clear(item: object) -> None:
+        if id(item) in seen:
+            return
+        seen.add(id(item))
+        set_anchor = getattr(item, "yaml_set_anchor", None)
+        if callable(set_anchor):
+            set_anchor(None)
+        if is_mapping(item):
+            for key, child in item.items():
+                clear(key)
+                clear(child)
+        elif is_list(item):
+            for child in item:
+                clear(child)
+
+    clear(copied)
+    return copied
+
+
+def migrate_embedded_recordings(
+    document: dict[str, object],
+    track: dict[str, object],
+    music: dict[str, object],
+    entries: list[object],
+    by_id: dict[str, dict[str, object]],
+) -> bool:
+    changed = False
+    media_files = document.get("mediaFileData")
+    if not is_list(media_files):
+        return False
+    for media in media_files:
+        if not is_mapping(media) or not is_mapping(data := media.get("acoustidData")):
+            continue
+        results = data.get("results")
+        if not is_list(results):
+            continue
+        for result in results:
+            if not is_mapping(result) or not is_list(
+                matches := result.get("recordings")
+            ):
+                continue
+            for index, recording in enumerate(matches):
+                if not is_mapping(recording):
+                    continue
+                recording_id = recording.get("id")
+                if not isinstance(recording_id, str) or not recording_id:
+                    raise ValueError(
+                        "embedded acoustidData recording must have a string ID"
+                    )
+                existing = by_id.get(recording_id.lower())
+                if existing is None and len(recording) > 1:
+                    existing = cast(dict[str, object], copy_without_anchors(recording))
+                    entries.append(existing)
+                    by_id[recording_id.lower()] = existing
+                elif existing is not None:
+                    for key, value in recording.items():
+                        if key != "id" and (
+                            key not in existing
+                            or (
+                                existing[key] in (None, "", [])
+                                and value not in (None, "", [])
+                            )
+                        ):
+                            existing[key] = copy_without_anchors(value)
+                matches[index] = recording_id
+                changed = True
+    if entries:
+        music["recordings"] = entries
+        track["musicBrainzData"] = music
+        document["trackIdData"] = track
+    return changed
 
 
 def run(
@@ -260,13 +365,22 @@ def run(
                 logger.debug("[%s] Not a track YAML mapping; skipping", path)
                 continue
             repaired = normalize_isrcs(document) if not offline else False
-            recordings = acoustid_recordings(document, path)
+            recording_ids = acoustid_recordings(document, path)
+            track, music, entries, by_id = track_recordings(document)
+            migrated = migrate_embedded_recordings(
+                document, track, music, entries, by_id
+            )
+            recordings: list[dict[str, object]] = []
+            for recording_id in recording_ids:
+                recordings.append(
+                    by_id.setdefault(recording_id.lower(), {"id": recording_id})
+                )
             if not recordings:
                 logger.warning(
                     "[%s] No AcoustID recording IDs in acoustidData; skipping (run acoustid first)",
                     path,
                 )
-                if not repaired and not recovered:
+                if not repaired and not recovered and not migrated:
                     continue
             if not force:
                 pending = [
@@ -279,7 +393,7 @@ def run(
                         len(recordings) - len(pending),
                     )
                 recordings = pending
-                if not recordings and not repaired and not recovered:
+                if not recordings and not repaired and not recovered and not migrated:
                     continue
             if recordings:
                 processed += 1
@@ -293,7 +407,7 @@ def run(
                     )
                     print(url, flush=True)
                 continue
-            changed = repaired or recovered
+            changed = repaired or recovered or migrated
             lookup_succeeded = False
             track_failed = False
             logger.info(
@@ -392,6 +506,12 @@ def run(
                     )
                     continue
                 lookup_succeeded = True
+                if not any(entry is recording for entry in entries):
+                    entries.append(recording)
+                    music["recordings"] = entries
+                    track["musicBrainzData"] = music
+                    document["trackIdData"] = track
+                    changed = True
                 updated_fields: list[str] = []
                 for key, value in details.items():
                     if key not in recording or recording[key] != value:
@@ -417,6 +537,8 @@ def run(
                 lookup_succeeded,
                 track_failed,
             )
+            if track_failed and not lookup_succeeded and not repaired and not recovered:
+                continue
             if changed or (overwrite and lookup_succeeded):
                 logger.info(
                     "[%s] %s: %s",

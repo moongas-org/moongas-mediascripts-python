@@ -8,7 +8,11 @@ from typing import Protocol, TypeGuard, cast
 from ruamel.yaml.comments import CommentedSeq
 from ruamel.yaml.error import YAMLError
 
-from mediascripts.track.track_yaml.track_yaml_common import TextWriter, save_yaml_atomically, track_yaml
+from mediascripts.track.track_yaml.track_yaml_common import (
+    TextWriter,
+    save_yaml_atomically,
+    track_yaml,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -28,7 +32,9 @@ class _SequenceStyle(Protocol):
 
 
 def is_mapping(value: object) -> TypeGuard[dict[str, object]]:
-    return isinstance(value, dict) and all(isinstance(key, str) for key in cast(dict[object, object], value))
+    return isinstance(value, dict) and all(
+        isinstance(key, str) for key in cast(dict[object, object], value)
+    )
 
 
 def is_list(value: object) -> TypeGuard[list[object]]:
@@ -48,7 +54,9 @@ def load_track(path: Path, *, dry_run: bool) -> tuple[str, object, bool]:
         backup_yaml = track_yaml()
         document = cast(_YamlLoader, backup_yaml).load(restored)
         if not is_mapping(document) or not is_mapping(document.get("trackData")):
-            raise ValueError(f"Backup is not a track YAML document: {backup}") from error
+            raise ValueError(
+                f"Backup is not a track YAML document: {backup}"
+            ) from error
         logger.warning("[%s] Unparseable YAML; recovering from %s", path, backup)
         if not dry_run:
 
@@ -56,7 +64,9 @@ def load_track(path: Path, *, dry_run: bool) -> tuple[str, object, bool]:
                 output.write(restored)
 
             if path.read_text(encoding="utf-8") != original:
-                raise ValueError("Track YAML changed during backup recovery; refusing to overwrite")
+                raise ValueError(
+                    "Track YAML changed during backup recovery; refusing to overwrite"
+                )
             save_yaml_atomically(path, write)
             original = restored
         return original, document, True
@@ -68,6 +78,7 @@ def normalize_isrcs(document: object) -> bool:
         return False
     changed = False
     seen_lists: set[int] = set()
+    groups: list[list[object]] = []
     for collection_key in ("trackIdData", "mediaFileData"):
         collection = document.get(collection_key)
         if collection_key == "trackIdData" and is_mapping(collection):
@@ -79,38 +90,49 @@ def normalize_isrcs(document: object) -> bool:
         for entry in entries:
             if not is_mapping(entry):
                 continue
+            music = entry.get("musicBrainzData")
+            if is_mapping(music) and is_list(recordings := music.get("recordings")):
+                groups.append(recordings)
             data = entry.get("acoustidData")
             if not is_mapping(data) or not is_list(results := data.get("results")):
                 continue
             for result in results:
-                if not is_mapping(result) or not is_list(recordings := result.get("recordings")):
+                if not is_mapping(result) or not is_list(
+                    recordings := result.get("recordings")
+                ):
                     continue
-                for recording in recordings:
-                    if not is_mapping(recording):
-                        continue
-                    if "isrcs" not in recording:
-                        continue
-                    value = recording.get("isrcs")
-                    valid = is_list(value) and all(isinstance(item, str) and item.strip() for item in value)
-                    if not valid:
-                        logger.warning(
-                            "Recording %r: invalid or missing isrcs %r; resetting to [] for lookup",
-                            recording.get("id"),
-                            value,
-                        )
-                    items = value if valid and is_list(value) else []
-                    shared = is_list(value) and id(value) in seen_lists
-                    if is_list(value):
-                        seen_lists.add(id(value))
-                    normalized = deepcopy(value) if valid and isinstance(value, CommentedSeq) else CommentedSeq(items)
-                    style = cast(_SequenceStyle, normalized)
-                    style.yaml_set_anchor(None)
-                    if (
-                        not isinstance(value, CommentedSeq)
-                        or cast(_SequenceStyle, value).anchor.value is not None
-                        or shared
-                        or not valid
-                    ):
-                        changed = True
-                    recording["isrcs"] = normalized
+                groups.append(recordings)
+    for recordings in groups:
+        for recording in recordings:
+            if not is_mapping(recording) or "isrcs" not in recording:
+                continue
+            value = recording.get("isrcs")
+            valid = is_list(value) and all(
+                isinstance(item, str) and item.strip() for item in value
+            )
+            if not valid:
+                logger.warning(
+                    "Recording %r: invalid or missing isrcs %r; resetting to [] for lookup",
+                    recording.get("id"),
+                    value,
+                )
+            items = value if valid and is_list(value) else []
+            shared = is_list(value) and id(value) in seen_lists
+            if is_list(value):
+                seen_lists.add(id(value))
+            normalized = (
+                deepcopy(value)
+                if valid and isinstance(value, CommentedSeq)
+                else CommentedSeq(items)
+            )
+            style = cast(_SequenceStyle, normalized)
+            style.yaml_set_anchor(None)
+            if (
+                not isinstance(value, CommentedSeq)
+                or cast(_SequenceStyle, value).anchor.value is not None
+                or shared
+                or not valid
+            ):
+                changed = True
+            recording["isrcs"] = normalized
     return changed

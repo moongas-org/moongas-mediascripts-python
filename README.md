@@ -473,8 +473,12 @@ the populated-entry skip, so combine it with `--force` when needed.
 
 ### MusicBrainz recording details
 
-Run `find-musicbrainz-recordings-from-acoustid-results` after `acoustid` to fill in each AcoustID recording's
-MusicBrainz details. These are the optional `TrackAcoustIDRecording` fields
+Run `find-musicbrainz-recordings-from-acoustid-results` after `acoustid` to look
+up recording IDs and save MusicBrainz details in
+`trackIdData.musicBrainzData.recordings`. AcoustID result recordings contain
+only ID strings. Legacy embedded recording objects are migrated to the track
+section, preserving existing track data and avoiding new duplicate IDs. The
+optional `MusicBrainzRecording` fields include
 `title`, `length` (milliseconds), `video`, `disambiguation`, `firstReleaseDate`
 (from MusicBrainz `first-release-date`), and `isrcs`:
 
@@ -494,7 +498,7 @@ order. It collects the discovered paths before processing; the default traversal
 is unchanged. Recording order within each file is unchanged, and `--file` still
 processes just that file. No API key is needed.
 Each recording ID under `mediaFileData[].acoustidData.results[].recordings[]`
-whose `isrcs` is missing or empty is requested from
+is requested when its track-level recording is missing or its `isrcs` is missing or empty, from
 `https://musicbrainz.org/ws/2/recording/<id>?inc=isrcs&fmt=json`. Recordings
 with no ISRCs in MusicBrainz therefore keep an empty list and are checked again
 on later runs. `--force` also re-queries recordings that already have ISRCs.
@@ -522,7 +526,8 @@ normal run replaces any existing `.bak`, including one written by `acoustid`.
 lookup, including a result cached earlier in the run. Combine it with `--force`
 to include recordings that already have ISRCs. Normal YAML quoting rules apply;
 unnecessary double quotes are removed on rewrite. Skipped, offline, failed,
-and not-found lookups do not trigger an overwrite.
+and not-found lookups do not trigger an overwrite, although legacy recording
+objects can still require migration.
 
 Logs identify the track, each recording's progress and attempt number, and
 whether its fields changed in memory. The track is saved only after all its

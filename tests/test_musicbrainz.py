@@ -2,6 +2,7 @@ import json
 import logging
 import shlex
 import sys
+import warnings
 from collections.abc import Iterator, Mapping
 from io import BytesIO
 from pathlib import Path
@@ -12,6 +13,7 @@ from urllib.parse import parse_qs, urlsplit
 from urllib.request import Request
 
 import pytest
+from ruamel.yaml.error import ReusedAnchorWarning
 
 from mediascripts.common.yaml import create_yaml
 from mediascripts.acoustid import (
@@ -34,6 +36,16 @@ def load_document(text: str) -> dict[str, object]:
 
 
 def document_recordings(document: dict[str, object]) -> list[dict[str, object]]:
+    indexed: dict[str, dict[str, object]] = {}
+    identifiers = document.get("trackIdData")
+    if is_mapping(identifiers) and is_mapping(
+        music := identifiers.get("musicBrainzData")
+    ):
+        entries = music.get("recordings")
+        if is_list(entries):
+            for entry in entries:
+                if is_mapping(entry) and isinstance(entry.get("id"), str):
+                    indexed[cast(str, entry["id"])] = entry
     media_files = document["mediaFileData"]
     assert is_list(media_files)
     media_file = media_files[0]
@@ -48,9 +60,43 @@ def document_recordings(document: dict[str, object]) -> list[dict[str, object]]:
         entries = result["recordings"]
         assert is_list(entries)
         for recording in entries:
-            assert is_mapping(recording)
-            recordings.append(recording)
+            if isinstance(recording, str):
+                recordings.append(indexed.get(recording, {"id": recording}))
+            else:
+                assert is_mapping(recording)
+                recordings.append(recording)
     return recordings
+
+
+def convert_to_current_model(document: dict[str, object]) -> None:
+    media_files = document["mediaFileData"]
+    assert is_list(media_files) and is_mapping(media_files[0])
+    data = media_files[0]["acoustidData"]
+    assert is_mapping(data) and is_list(data["results"])
+    indexed: dict[str, dict[str, object]] = {}
+    for result in data["results"]:
+        assert is_mapping(result) and is_list(result["recordings"])
+        for index, recording in enumerate(result["recordings"]):
+            assert is_mapping(recording) and isinstance(recording.get("id"), str)
+            recording_id = cast(str, recording["id"])
+            if recording_id not in indexed:
+                indexed[recording_id] = dict(recording)
+            else:
+                for key, value in recording.items():
+                    indexed[recording_id].setdefault(key, value)
+            result["recordings"][index] = recording_id
+    document["trackIdData"] = {
+        "musicBrainzData": {"recordings": list(indexed.values())}
+    }
+
+
+def require_current_mediascan() -> None:
+    from dataclasses import fields
+    from mediascan.types.track.track_id_data import TrackIdData
+
+    if "musicbrainz_data" not in {field.name for field in fields(TrackIdData)}:
+        pytest.skip("installed mediascan predates the current track YAML model")
+
 
 REC_1 = "0c652621-96d6-46bb-a886-b277b87bafd4"
 REC_2 = "30cd7bd2-ac63-4dd7-a745-864d298f34cf"
@@ -105,6 +151,7 @@ def test_populated_unquoted_isrcs_are_left_unchanged(
     assert is_mapping(data)
     for recording in document_recordings(data):
         recording["isrcs"] = ["USSM18500120"]
+    convert_to_current_model(data)
     with track.open("w") as output:
         yaml.dump(data, output)
     original = track.read_text()
@@ -187,6 +234,165 @@ def recordings(path: Path) -> list[dict[str, object]]:
     return document_recordings(load_document(path.read_text()))
 
 
+def test_string_recording_ids_populate_track_musicbrainz_data(
+    track: Path,
+    http_mock: MagicMock,
+) -> None:
+    original = (
+        CORE
+        + "trackIdData:\n  streamingData: [{trackId: existing}]\n"
+        + "  musicBrainzData:\n    recordings:\n"
+        + f"      - id: {REC_1}\n        title: Existing\n        isrcs: [EXISTING]\n"
+        + "mediaFileData:\n  - acoustidData:\n      results:\n"
+        + f"        - recordings: [{REC_1}, {REC_2}, {REC_2}]\n"
+    )
+    track.write_text(original)
+    assert find_musicbrainz_recordings_from_acoustid_results.run(specific_file=track)
+    document = load_document(track.read_text())
+    identifiers = document["trackIdData"]
+    assert is_mapping(identifiers)
+    assert identifiers["streamingData"] == [{"trackId": "existing"}]
+    music = identifiers["musicBrainzData"]
+    assert is_mapping(music)
+    assert music["recordings"] == [
+        {"id": REC_1, "title": "Existing", "isrcs": ["EXISTING"]},
+        SAVED_2,
+    ]
+    media = document["mediaFileData"]
+    assert is_list(media) and is_mapping(media[0])
+    acoustid_data = media[0]["acoustidData"]
+    assert is_mapping(acoustid_data) and is_list(acoustid_data["results"])
+    result = acoustid_data["results"][0]
+    assert is_mapping(result) and result["recordings"] == [REC_1, REC_2, REC_2]
+    assert http_mock.call_count == 1
+
+
+def test_legacy_recordings_are_migrated_without_losing_existing_data(
+    track: Path,
+    http_mock: MagicMock,
+) -> None:
+    track.write_text(
+        CORE
+        + "trackIdData:\n  streamingData: [{trackId: existing}]\n"
+        + "  musicBrainzData:\n    recordings:\n"
+        + f"      - id: {REC_1}\n        title: Preferred\n        isrcs: []\n"
+        + "mediaFileData:\n  - acoustidData:\n      results:\n"
+        + f"        - recordings: [{{id: {REC_1}, title: Old, isrcs: [EXISTING]}}, {{id: {REC_1}}}]\n"
+    )
+    assert find_musicbrainz_recordings_from_acoustid_results.run(specific_file=track)
+    http_mock.assert_not_called()
+    document = load_document(track.read_text())
+    identifiers = document["trackIdData"]
+    assert is_mapping(identifiers) and is_mapping(identifiers["musicBrainzData"])
+    assert identifiers["musicBrainzData"]["recordings"] == [
+        {"id": REC_1, "title": "Preferred", "isrcs": ["EXISTING"]},
+    ]
+    assert identifiers["streamingData"] == [{"trackId": "existing"}]
+    media = document["mediaFileData"]
+    assert (
+        is_list(media) and is_mapping(media[0]) and is_mapping(media[0]["acoustidData"])
+    )
+    results = media[0]["acoustidData"]["results"]
+    assert is_list(results) and is_mapping(results[0])
+    assert results[0]["recordings"] == [REC_1, REC_1]
+
+
+def test_legacy_migration_does_not_duplicate_yaml_anchors(
+    track: Path, http_mock: MagicMock
+) -> None:
+    track.write_text(
+        CORE
+        + "shared: &name Song\naliases: [*name, *name]\n"
+        + "mediaFileData:\n  - acoustidData:\n      results:\n        - recordings:\n"
+        + f"            - id: {REC_1}\n              title: *name\n              isrcs: [EXISTING]\n"
+    )
+    assert find_musicbrainz_recordings_from_acoustid_results.run(specific_file=track)
+    http_mock.assert_not_called()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", ReusedAnchorWarning)
+        document = load_document(track.read_text())
+    assert document["aliases"] == ["Song", "Song"]
+    assert recordings(track)[0]["title"] == "Song"
+
+
+def test_invalid_track_level_isrcs_are_repaired_and_looked_up(
+    track: Path,
+    http_mock: MagicMock,
+) -> None:
+    track.write_text(
+        CORE
+        + "trackIdData:\n  musicBrainzData:\n    recordings:\n"
+        + f"      - id: {REC_1}\n        isrcs: broken\n"
+        + f"mediaFileData: [{{acoustidData: {{results: [{{recordings: [{REC_1}]}}]}}}}]\n"
+    )
+    assert find_musicbrainz_recordings_from_acoustid_results.run(specific_file=track)
+    document = load_document(track.read_text())
+    identifiers = document["trackIdData"]
+    assert is_mapping(identifiers) and is_mapping(identifiers["musicBrainzData"])
+    assert identifiers["musicBrainzData"]["recordings"] == [SAVED_1]
+    assert http_mock.call_count == 1
+
+
+@pytest.mark.parametrize(
+    "track_id",
+    [
+        "missing",
+        None,
+        {},
+        {"musicBrainzData": None},
+        {"musicBrainzData": {"recordings": None}},
+    ],
+)
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_missing_destination_is_created_once_for_repeated_ids(
+    track: Path,
+    http_mock: MagicMock,
+    track_id: object,
+    dry_run: bool,
+) -> None:
+    source: dict[str, object] = {
+        "trackData": {},
+        "mediaFileData": [
+            {"acoustidData": {"results": [{"recordings": [REC_1, REC_1]}]}},
+            {"acoustidData": {"results": [{"recordings": [REC_1]}]}},
+        ],
+    }
+    if track_id != "missing":
+        source["trackIdData"] = track_id
+    original = json.dumps(source)
+    track.write_text(original)
+    assert find_musicbrainz_recordings_from_acoustid_results.run(
+        specific_file=track, dry_run=dry_run
+    )
+    assert http_mock.call_count == 1
+    output = (
+        next(track.parent.glob("musicbrainz-proposal-*/*.yml")) if dry_run else track
+    )
+    document = load_document(output.read_text())
+    identifiers = document["trackIdData"]
+    assert is_mapping(identifiers) and is_mapping(identifiers["musicBrainzData"])
+    assert identifiers["musicBrainzData"]["recordings"] == [SAVED_1]
+    assert document["mediaFileData"] == json.loads(original)["mediaFileData"]
+    if dry_run:
+        assert track.read_text() == original
+        assert not track.with_name(track.name + ".bak").exists()
+
+
+def test_invalid_destination_is_not_overwritten(
+    track: Path, http_mock: MagicMock
+) -> None:
+    original = (
+        CORE
+        + f"trackIdData: {{musicBrainzData: {{recordings: invalid}}}}\nmediaFileData: [{{acoustidData: {{results: [{{recordings: [{REC_1}]}}]}}}}]\n"
+    )
+    track.write_text(original)
+    assert not find_musicbrainz_recordings_from_acoustid_results.run(
+        specific_file=track
+    )
+    assert track.read_text() == original
+    http_mock.assert_not_called()
+
+
 @pytest.fixture(autouse=True)
 def isolate_proposals(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     create_directory = (
@@ -251,8 +457,8 @@ def test_lookup_fills_recordings_and_dedupes_requests(
     assert third == first
     text = track.read_text()
     assert "&id" not in text and "*id" not in text
-    assert text.count("- GBARL9200074") == 2
-    assert text.count("- USBM10255392") == 2
+    assert text.count("- GBARL9200074") == 1
+    assert text.count("- USBM10255392") == 1
     assert text.startswith("# preserve me\n")
     assert (
         "path: /music/existing.flac" in text and "fingerprint: AQADtE-example" in text
@@ -273,11 +479,17 @@ def test_saved_result_loads_with_mediascan_schema(
     from mediascan.types.track.track_yaml_file_loader import load_track_yaml_file
 
     assert find_musicbrainz_recordings_from_acoustid_results.run(specific_file=track)
+    assert recordings(track) == [SAVED_1, SAVED_2, SAVED_1]
+    require_current_mediascan()
     loaded = load_track_yaml_file(track)
     assert loaded.mediafile_data is not None
     data = loaded.mediafile_data[0].acoustid_data
     assert data is not None
-    recording = data.results[0].recordings[0]
+    assert data.results[0].recordings == [REC_1, REC_2]
+    assert loaded.track_id_data is not None
+    music = loaded.track_id_data.musicbrainz_data
+    assert music is not None
+    recording = music.recordings[0]
     assert (recording.id, recording.title, recording.length) == (
         REC_1,
         "Walking on Broken Glass",
@@ -289,7 +501,7 @@ def test_saved_result_loads_with_mediascan_schema(
         recording.first_release_date,
     ) == (False, "", "1992")
     assert recording.isrcs == ["GBARL9200074", "USBM10255392"]
-    live = data.results[0].recordings[1]
+    live = music.recordings[1]
     assert (live.video, live.disambiguation, live.first_release_date) == (
         True,
         "live",
@@ -318,11 +530,19 @@ def test_acoustid_then_musicbrainz_loads_with_mediascan_schema(
     )
     assert acoustid.run("key", specific_file=path)
     assert find_musicbrainz_recordings_from_acoustid_results.run(specific_file=path)
+    assert recordings(path)[0]["title"] == "Walking on Broken Glass"
+    require_current_mediascan()
     loaded = load_track_yaml_file(path)
     assert loaded.mediafile_data is not None
     data = loaded.mediafile_data[0].acoustid_data
     assert data is not None
-    assert data.results[0].recordings[0].title == "Walking on Broken Glass"
+    assert data.results[0].recordings[0] == REC_1
+    assert loaded.track_id_data is not None
+    assert loaded.track_id_data.musicbrainz_data is not None
+    assert (
+        loaded.track_id_data.musicbrainz_data.recordings[0].title
+        == "Walking on Broken Glass"
+    )
 
 
 def test_dry_run_writes_proposal_only(
@@ -526,9 +746,9 @@ def test_requests_are_rate_limited(
         assert find_musicbrainz_recordings_from_acoustid_results.run(
             specific_file=track, sleep=2
         )
-    assert cast(MagicMock, find_musicbrainz_recordings_from_acoustid_results.time.sleep).call_args.args[
-        0
-    ] == pytest.approx(1.75)
+    assert cast(
+        MagicMock, find_musicbrainz_recordings_from_acoustid_results.time.sleep
+    ).call_args.args[0] == pytest.approx(1.75)
     assert "Sleeping 1.750 second(s) before next MusicBrainz request" in caplog.text
 
 
@@ -717,6 +937,7 @@ def test_overwrite_unchanged_musicbrainz_results(
     data = load_document(TRACK)
     for recording in document_recordings(data):
         recording.update(SAVED_1 if recording["id"] == REC_1 else SAVED_2)
+    convert_to_current_model(data)
     original = json.dumps(data)
     track.write_text(original)
     with caplog.at_level(logging.INFO):
@@ -784,6 +1005,7 @@ def test_overwrite_requires_successful_musicbrainz_lookup(
     data = load_document(TRACK)
     for recording in document_recordings(data):
         recording.update(SAVED_1)
+    convert_to_current_model(data)
     original = json.dumps(data)
     track.write_text(original)
     if mode == "failed":
@@ -873,7 +1095,9 @@ def test_503_increases_sleep_for_later_requests(
     assert http_mock.call_count == 6
     delays = [
         call.args[0]
-        for call in cast(MagicMock, find_musicbrainz_recordings_from_acoustid_results.time.sleep).call_args_list
+        for call in cast(
+            MagicMock, find_musicbrainz_recordings_from_acoustid_results.time.sleep
+        ).call_args_list
     ]
     base = find_musicbrainz_recordings_from_acoustid_results.MIN_SLEEP
     assert delays == pytest.approx(
@@ -883,15 +1107,19 @@ def test_503_increases_sleep_for_later_requests(
     assert recordings(tmp_path / "03.yml")[0]["title"] == "T"
 
 
-def test_acoustid_output_loads_before_musicbrainz(track: Path) -> None:
+def test_current_acoustid_ids_load_before_musicbrainz(track: Path) -> None:
     from mediascan.types.track.track_yaml_file_loader import load_track_yaml_file
 
+    document = load_document(TRACK)
+    convert_to_current_model(document)
+    track.write_text(json.dumps(document))
+    require_current_mediascan()
     loaded = load_track_yaml_file(track)
     assert loaded.mediafile_data is not None
     data = loaded.mediafile_data[0].acoustid_data
     assert data is not None
     recording = data.results[0].recordings[1]
-    assert (recording.id, recording.title, recording.isrcs) == (REC_2, None, None)
+    assert recording == REC_2
 
 
 def test_failed_lookup_is_retried_until_success(
@@ -939,7 +1167,7 @@ def test_gives_up_after_five_attempts_and_moves_on(
         first, second, third = recordings(path)
         assert first == {"id": REC_1, "isrcs": []}
         assert second == SAVED_2
-        assert third == {"id": REC_1}
+        assert third == first
     assert (
         "Giving up on MusicBrainz recording " + REC_1 + " after 5 failed attempts"
         in caplog.text
@@ -952,6 +1180,10 @@ def test_not_found_is_not_retried(track: Path, http_mock: MagicMock) -> None:
         raise HTTPError(request.full_url, 404, "Not Found", None, BytesIO(b"{}"))  # type: ignore[arg-type]
 
     http_mock.side_effect = not_found
+    data = load_document(TRACK)
+    convert_to_current_model(data)
+    original = json.dumps(data)
+    track.write_text(original)
     assert find_musicbrainz_recordings_from_acoustid_results.run(specific_file=track)
     assert http_mock.call_count == 2
-    assert track.read_text() == TRACK
+    assert track.read_text() == original
