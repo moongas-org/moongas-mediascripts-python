@@ -403,17 +403,6 @@ quotes required to preserve string types. Skipped tracks and offline runs are
 not rewritten by this option. Errors are logged and produce a nonzero exit
 status without saving the failed track.
 
-### Copy MusicBrainz recordings to track identifiers
-
-`track-yaml-copy-musicbrains-recordings-from-mediafile-data-to-track-id-data` copies
-recordings from every media file's AcoustID results into
-`trackIdData.musicBrainzData.recordings`. Existing recordings are retained and
-recording IDs are deduplicated case-insensitively; the first new occurrence is
-copied with all its fields. The default scans the collection's `data` directory.
-Use `--file` for one YAML file or `--dir` for a directory, `--count` to limit
-changed files, and `--dry-run` to show diffs without writing. Changed files are
-saved atomically with a `.bak` backup; unchanged files are not rewritten.
-
 ### Spotify track identifiers
 
 The Spotify package separates API requests, rate limiting, and caching into
@@ -484,17 +473,17 @@ the populated-entry skip, so combine it with `--force` when needed.
 
 ### MusicBrainz recording details
 
-Run `acoustid-musicbrainz-recordings` after `acoustid` to fill in each AcoustID recording's
+Run `find-musicbrainz-recordings-from-acoustid-results` after `acoustid` to fill in each AcoustID recording's
 MusicBrainz details. These are the optional `TrackAcoustIDRecording` fields
 `title`, `length` (milliseconds), `video`, `disambiguation`, `firstReleaseDate`
 (from MusicBrainz `first-release-date`), and `isrcs`:
 
 ```bash
-acoustid-musicbrainz-recordings                         # all track YAML files under $MOONGAS_COLLECTION_ROOTDIR/data
-acoustid-musicbrainz-recordings --file "/path/to/01 - Track.yml" --dry-run
-acoustid-musicbrainz-recordings --dry-run --offline     # print request URLs without contacting MusicBrainz
-acoustid-musicbrainz-recordings --force --overwrite     # rewrite even when recording details are unchanged
-acoustid-musicbrainz-recordings --reverse --count 10    # start with the last eligible tracks in normal traversal order
+find-musicbrainz-recordings-from-acoustid-results                         # all track YAML files under $MOONGAS_COLLECTION_ROOTDIR/data
+find-musicbrainz-recordings-from-acoustid-results --file "/path/to/01 - Track.yml" --dry-run
+find-musicbrainz-recordings-from-acoustid-results --dry-run --offline     # print request URLs without contacting MusicBrainz
+find-musicbrainz-recordings-from-acoustid-results --force --overwrite     # rewrite even when recording details are unchanged
+find-musicbrainz-recordings-from-acoustid-results --reverse --count 10    # start with the last eligible tracks in normal traversal order
 ```
 
 It accepts the same `--file`, `--dir`, `-c/--count`, `-n/--dry-run`,
@@ -547,7 +536,7 @@ Both lookup scripts expand existing shared ISRC lists even when a recording's
 lookup would otherwise be skipped. Ordinary unquoted string lists are valid
 and do not need repair. Missing optional
 fields remain missing; an explicitly malformed ISRC value is logged and reset
-to `[]`, allowing `acoustid-musicbrainz-recordings` to look it up again. This repair does not consume
+to `[]`, allowing `find-musicbrainz-recordings-from-acoustid-results` to look it up again. This repair does not consume
 `--count` when no lookup is needed.
 
 If a track YAML cannot be parsed and its `.bak` is a loadable track document,

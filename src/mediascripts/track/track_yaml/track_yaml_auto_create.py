@@ -28,7 +28,7 @@ from openai import APIError, APIStatusError, OpenAI
 from openai.types.chat import ChatCompletionMessageParam
 from yaml import YAMLError
 
-from mediascripts.acoustid.fill_acoustid_results_with_musicbrainz_recordings import (
+from mediascripts.acoustid.find_musicbrainz_recordings_from_acoustid_results import (
     USER_AGENT,
     is_recording_id,
 )

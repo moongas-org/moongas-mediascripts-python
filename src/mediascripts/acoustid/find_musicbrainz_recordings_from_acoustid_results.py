@@ -1,4 +1,6 @@
-"""Fill AcoustID recordings in track YAML mediaFileData with MusicBrainz details."""
+"""
+Fill AcoustID recordings in track YAML mediaFileData with MusicBrainz details.
+"""
 
 import argparse
 import json
@@ -38,7 +40,9 @@ FIELDS = {
 }
 FIELD_CHECKS: dict[str, Callable[[object], bool]] = {
     "title": lambda value: isinstance(value, str),
-    "length": lambda value: isinstance(value, int) and not isinstance(value, bool) and value >= 0,
+    "length": lambda value: isinstance(value, int)
+    and not isinstance(value, bool)
+    and value >= 0,
     "video": lambda value: isinstance(value, bool),
     "disambiguation": lambda value: isinstance(value, str),
     "firstReleaseDate": lambda value: isinstance(value, str),
@@ -101,7 +105,9 @@ def log_response_body(body: bytes) -> None:
         logger.info("MusicBrainz raw response JSON:\n%s", json.dumps(result, indent=2))
 
 
-def lookup(recording_id: str, extra_sleep: ExtraSleep | None = None) -> dict[str, object]:
+def lookup(
+    recording_id: str, extra_sleep: ExtraSleep | None = None
+) -> dict[str, object]:
     """Return the recording's details keyed by YAML field; raise RecordingNotFound on HTTP 404."""
     request = build_request(recording_id)
     logger.info(
@@ -149,11 +155,15 @@ def validate_response(result: object, recording_id: str) -> dict[str, object]:
     for response_key, yaml_key in FIELDS.items():
         value = result.get(response_key)
         if value is not None and not FIELD_CHECKS[yaml_key](value):
-            raise ValueError(f"MusicBrainz recording {response_key} has an invalid value: {value!r}")
+            raise ValueError(
+                f"MusicBrainz recording {response_key} has an invalid value: {value!r}"
+            )
         details[yaml_key] = value
     isrcs = result.get("isrcs", [])
     if not is_list(isrcs) or not all(isinstance(isrc, str) and isrc for isrc in isrcs):
-        raise ValueError("MusicBrainz recording ISRCs must be a list of non-empty strings")
+        raise ValueError(
+            "MusicBrainz recording ISRCs must be a list of non-empty strings"
+        )
     details["isrcs"] = list(isrcs)
     return details
 
@@ -167,7 +177,9 @@ def is_recording_id(value: object) -> bool:
         return False
 
 
-def acoustid_recordings(document: dict[str, object], path: Path) -> list[dict[str, object]]:
+def acoustid_recordings(
+    document: dict[str, object], path: Path
+) -> list[dict[str, object]]:
     media_files: object = document.get("mediaFileData", [])
     if media_files is None:
         media_files = []
@@ -242,7 +254,9 @@ def run(
             yaml = cast(_Yaml, track_yaml())
             if not is_mapping(document) or not is_mapping(document.get("trackData")):
                 if specific_file is not None:
-                    raise ValueError("Expected a track YAML document with a trackData mapping")
+                    raise ValueError(
+                        "Expected a track YAML document with a trackData mapping"
+                    )
                 logger.debug("[%s] Not a track YAML mapping; skipping", path)
                 continue
             repaired = normalize_isrcs(document) if not offline else False
@@ -255,7 +269,9 @@ def run(
                 if not repaired and not recovered:
                     continue
             if not force:
-                pending = [recording for recording in recordings if not recording.get("isrcs")]
+                pending = [
+                    recording for recording in recordings if not recording.get("isrcs")
+                ]
                 if len(pending) < len(recordings):
                     logger.info(
                         "[%s] %d recording(s) already have ISRCs; skipping (use --force to look up again)",
@@ -268,9 +284,13 @@ def run(
             if recordings:
                 processed += 1
             if offline:
-                for recording_id in dict.fromkeys(cast(str, recording["id"]) for recording in recordings):
+                for recording_id in dict.fromkeys(
+                    cast(str, recording["id"]) for recording in recordings
+                ):
                     url = build_request(recording_id).full_url
-                    logger.info("[%s] Offline: MusicBrainz request not sent: GET %s", path, url)
+                    logger.info(
+                        "[%s] Offline: MusicBrainz request not sent: GET %s", path, url
+                    )
                     print(url, flush=True)
                 continue
             changed = repaired or recovered
@@ -314,7 +334,9 @@ def run(
                         if last_request is not None:
                             delay = max(
                                 0,
-                                sleep + extra_sleep.seconds - (time.monotonic() - last_request),
+                                sleep
+                                + extra_sleep.seconds
+                                - (time.monotonic() - last_request),
                             )
                             if delay > 0:
                                 logger.info(
@@ -363,7 +385,11 @@ def run(
                         continue
                 details = cache[recording_id]
                 if details is None:
-                    logger.info("[%s] Recording %s: no result; no update staged", path, recording_id)
+                    logger.info(
+                        "[%s] Recording %s: no result; no update staged",
+                        path,
+                        recording_id,
+                    )
                     continue
                 lookup_succeeded = True
                 updated_fields: list[str] = []
@@ -376,7 +402,11 @@ def run(
                     "[%s] Recording %s: %s; not yet written to YAML",
                     path,
                     recording_id,
-                    "staged changes to " + ", ".join(updated_fields) if updated_fields else "details unchanged",
+                    (
+                        "staged changes to " + ", ".join(updated_fields)
+                        if updated_fields
+                        else "details unchanged"
+                    ),
                 )
             if track_failed:
                 succeeded = False
@@ -392,16 +422,24 @@ def run(
                     "[%s] %s: %s",
                     path,
                     "Writing dry-run proposal" if dry_run else "Writing track YAML",
-                    "pending changes" if changed else "--overwrite requested despite unchanged recording details",
+                    (
+                        "pending changes"
+                        if changed
+                        else "--overwrite requested despite unchanged recording details"
+                    ),
                 )
                 normalize_isrcs(document)
                 if path.read_text(encoding="utf-8") != original:
-                    raise ValueError("Track YAML changed during lookup; refusing to overwrite")
+                    raise ValueError(
+                        "Track YAML changed during lookup; refusing to overwrite"
+                    )
                 stream = StringIO()
                 yaml.dump(document, stream)
                 proposed = stream.getvalue()
                 if dry_run:
-                    proposal_dir = Path(tempfile.mkdtemp(prefix="musicbrainz-proposal-", dir="/tmp"))
+                    proposal_dir = Path(
+                        tempfile.mkdtemp(prefix="musicbrainz-proposal-", dir="/tmp")
+                    )
                     proposal_path = proposal_dir / path.name
                     try:
                         with proposal_path.open("x", encoding="utf-8") as output:
@@ -415,7 +453,9 @@ def run(
                         path,
                         proposal_path,
                     )
-                    command = shlex.join(["meld", str(path.resolve()), str(proposal_path)])
+                    command = shlex.join(
+                        ["meld", str(path.resolve()), str(proposal_path)]
+                    )
                     logger.info("[%s] Diff command: %s", path, command)
                     print(command, flush=True)
                     continue
@@ -430,7 +470,9 @@ def run(
                     path,
                     backup_path,
                 )
-                command = shlex.join(["meld", str(backup_path.resolve()), str(path.resolve())])
+                command = shlex.join(
+                    ["meld", str(backup_path.resolve()), str(path.resolve())]
+                )
                 logger.info("[%s] Diff command: %s", path, command)
                 print(command, flush=True)
             else:
@@ -462,7 +504,9 @@ def sleep_seconds(value: str) -> float:
     except ValueError:
         raise argparse.ArgumentTypeError(f"invalid number: {value!r}") from None
     if not math.isfinite(seconds) or seconds < MIN_SLEEP:
-        raise argparse.ArgumentTypeError(f"must be a finite number of seconds >= {MIN_SLEEP:g}")
+        raise argparse.ArgumentTypeError(
+            f"must be a finite number of seconds >= {MIN_SLEEP:g}"
+        )
     return seconds
 
 
@@ -470,7 +514,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     scope = parser.add_mutually_exclusive_group()
     scope.add_argument("--file", type=Path, help="Process one track YAML file.")
-    scope.add_argument("-d", "--dir", type=Path, help="Recursively scan this directory.")
+    scope.add_argument(
+        "-d", "--dir", type=Path, help="Recursively scan this directory."
+    )
     parser.add_argument(
         "--reverse",
         action="store_true",
@@ -514,7 +560,9 @@ def main() -> int:
         parser.error("--count must be non-negative")
     if args.offline and not args.dry_run:
         parser.error("--offline requires --dry-run")
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s"
+    )
     try:
         return (
             0

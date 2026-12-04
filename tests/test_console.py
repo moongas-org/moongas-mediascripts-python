@@ -13,19 +13,32 @@ import pytest
 from mediascripts import console
 from mediascripts import main as scripts_main
 
-
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["scripts"]
 
 
+def test_musicbrainz_recording_script_uses_new_name() -> None:
+    assert SCRIPTS["find-musicbrainz-recordings-from-acoustid-results"] == (
+        "mediascripts.console:find_musicbrainz_recordings_from_acoustid_results"
+    )
+    assert "acoustid-musicbrainz-recordings" not in SCRIPTS
+
+
 def test_track_yaml_auto_create_replaces_old_entry_point() -> None:
-    assert SCRIPTS["track-yaml-auto-create"] == "mediascripts.console:track_yaml_auto_create"
+    assert (
+        SCRIPTS["track-yaml-auto-create"]
+        == "mediascripts.console:track_yaml_auto_create"
+    )
     assert "track-yaml-auto-populate-from-file" not in SCRIPTS
-    assert console.track_yaml_auto_create.module == "mediascripts.track.track_yaml.track_yaml_auto_create"
+    assert (
+        console.track_yaml_auto_create.module
+        == "mediascripts.track.track_yaml.track_yaml_auto_create"
+    )
 
 
 def test_create_script_symlinks_uses_track_yaml_auto_create(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     executable = tmp_path / "bin" / "track-yaml-auto-create"
     executable.parent.mkdir()
@@ -38,13 +51,16 @@ def test_create_script_symlinks_uses_track_yaml_auto_create(
         dist=SimpleNamespace(name="mediascripts"),
     )
     monkeypatch.setattr(scripts_main, "__file__", str(tmp_path / "main.py"))
+
     def fake_entry_points(**_kwargs: object) -> list[SimpleNamespace]:
         return [entry]
 
     def fake_which(name: str) -> str | None:
         return str(executable) if name == entry.name else None
 
-    monkeypatch.setattr(scripts_main.importlib.metadata, "entry_points", fake_entry_points)
+    monkeypatch.setattr(
+        scripts_main.importlib.metadata, "entry_points", fake_entry_points
+    )
     monkeypatch.setattr(scripts_main.shutil, "which", fake_which)
 
     scripts_main.create_script_symlinks(destination)
@@ -55,27 +71,27 @@ def test_create_script_symlinks_uses_track_yaml_auto_create(
 
 @pytest.mark.parametrize(("name", "entry_point"), SCRIPTS.items())
 def test_every_console_script_routes_to_its_original_main(
-    name: str, entry_point: str, monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    entry_point: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     module, attribute = entry_point.split(":")
     assert module == "mediascripts.console"
-    expected_attribute = (
-        "fill_acoustid_results_with_musicbrainz_recordings"
-        if name == "acoustid-musicbrainz-recordings"
-        else name.replace("-", "_")
-    )
-    assert attribute == expected_attribute
+    assert attribute == name.replace("-", "_")
     script = getattr(console, attribute)
     assert isinstance(script, console.ConsoleScript)
-    assert script.module.rsplit(".", 1)[-1] == ("__main__" if name == "mediascripts" else attribute)
+    assert script.module.rsplit(".", 1)[-1] == (
+        "__main__" if name == "mediascripts" else attribute
+    )
     source = ROOT / "src" / (script.module.replace(".", "/") + ".py")
     assert source.is_file()
     tree = ast.parse(source.read_text(encoding="utf-8"))
     assert any(
         isinstance(node, (ast.FunctionDef, ast.ImportFrom))
-        and (getattr(node, "name", None) == "main" or any(
-            alias.name == "main" for alias in getattr(node, "names", [])
-        ))
+        and (
+            getattr(node, "name", None) == "main"
+            or any(alias.name == "main" for alias in getattr(node, "names", []))
+        )
         for node in tree.body
     )
     imported: list[str] = []
@@ -91,7 +107,9 @@ def test_every_console_script_routes_to_its_original_main(
 
 @pytest.mark.parametrize("stage", ["import", "main"])
 def test_interrupt_returns_130_and_reports_it(
-    stage: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    stage: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     def interrupted() -> None:
         raise KeyboardInterrupt
@@ -115,25 +133,39 @@ def test_non_interrupt_errors_are_not_hidden(monkeypatch: pytest.MonkeyPatch) ->
         console.rename_album_files()
 
 
-def test_list_preserves_script_groups(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_list_preserves_script_groups(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     entries = [
-        SimpleNamespace(name="rename-album-files", value=SCRIPTS["rename-album-files"],
-                        dist=SimpleNamespace(name="mediascripts")),
-        SimpleNamespace(name="other", value="mediascan.other.command:main",
-                        dist=SimpleNamespace(name="mediascan")),
+        SimpleNamespace(
+            name="rename-album-files",
+            value=SCRIPTS["rename-album-files"],
+            dist=SimpleNamespace(name="mediascripts"),
+        ),
+        SimpleNamespace(
+            name="other",
+            value="mediascan.other.command:main",
+            dist=SimpleNamespace(name="mediascan"),
+        ),
     ]
+
     def fake_entry_points(**_kwargs: object) -> list[SimpleNamespace]:
         return entries
 
-    monkeypatch.setattr(scripts_main.importlib.metadata, "entry_points", fake_entry_points)
+    monkeypatch.setattr(
+        scripts_main.importlib.metadata, "entry_points", fake_entry_points
+    )
     scripts_main.list_media_scripts()
     assert capsys.readouterr().out == "other:\n  other\nrename:\n  rename-album-files\n"
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="SIGINT delivery differs on Windows")
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="SIGINT delivery differs on Windows"
+)
 @pytest.mark.parametrize("stage", ["import", "main"])
 def test_real_sigint_exits_without_traceback_and_runs_cleanup(
-    tmp_path: Path, stage: str,
+    tmp_path: Path,
+    stage: str,
 ) -> None:
     cleanup = tmp_path / "cleaned"
     (tmp_path / "interrupt_target.py").write_text(
@@ -152,10 +184,16 @@ def test_real_sigint_exits_without_traceback_and_runs_cleanup(
     env = os.environ.copy()
     env["PYTHONPATH"] = os.pathsep.join([str(tmp_path), str(ROOT / "src")])
     process = subprocess.Popen(
-        [sys.executable, "-c",
-         "import sys; from mediascripts.console import ConsoleScript; "
-         "sys.exit(ConsoleScript('interrupt_target')())"],
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
+        [
+            sys.executable,
+            "-c",
+            "import sys; from mediascripts.console import ConsoleScript; "
+            "sys.exit(ConsoleScript('interrupt_target')())",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=env,
     )
     try:
         assert process.stdout is not None

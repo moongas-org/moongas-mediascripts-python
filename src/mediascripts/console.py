@@ -23,10 +23,10 @@ class ConsoleScript:
 
 mediascripts = ConsoleScript("mediascripts.__main__")
 acoustid = ConsoleScript("mediascripts.acoustid.acoustid")
-fill_acoustid_results_with_musicbrainz_recordings = ConsoleScript(
-    "mediascripts.acoustid.fill_acoustid_results_with_musicbrainz_recordings"
+find_musicbrainz_recordings_from_acoustid_results = ConsoleScript(
+    "mediascripts.acoustid.find_musicbrainz_recordings_from_acoustid_results"
 )
-musicbrainz = fill_acoustid_results_with_musicbrainz_recordings
+musicbrainz = find_musicbrainz_recordings_from_acoustid_results
 spotify = ConsoleScript("mediascripts.spotify.spotify")
 artist_countries_to_mapgraph_json = ConsoleScript(
     "mediascripts.artist.artist_mapgraph.artist_countries_to_mapgraph_json"
@@ -46,9 +46,6 @@ track_yaml_auto_create = ConsoleScript(
     "mediascripts.track.track_yaml.track_yaml_auto_create"
 )
 track_yaml_reformat = ConsoleScript("mediascripts.track.track_yaml.track_yaml_reformat")
-track_yaml_copy_musicbrains_recordings_from_mediafile_data_to_track_id_data = ConsoleScript(
-    "mediascripts.track.track_yaml.track_yaml_copy_musicbrains_recordings_from_mediafile_data_to_track_id_data"
-)
 scan_media_files_to_track_yaml = ConsoleScript(
     "mediascripts.track.track_yaml.scan_media_files_to_track_yaml"
 )
