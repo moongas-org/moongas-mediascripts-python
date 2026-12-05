@@ -28,13 +28,20 @@ class TranscribedSegment(Protocol):
 
 class TranscriptionModel(Protocol):
     def transcribe(
-        self, audio: str, *, language: str,
+        self,
+        audio: str,
+        *,
+        language: str,
     ) -> tuple[Iterable[TranscribedSegment], object]: ...
 
 
 class FasterWhisper(Protocol):
     def WhisperModel(
-        self, model_size_or_path: str, *, device: str, compute_type: str,
+        self,
+        model_size_or_path: str,
+        *,
+        device: str,
+        compute_type: str,
     ) -> TranscriptionModel: ...
 
 
@@ -45,28 +52,43 @@ def log_model_file_size(model_name: str, faster_whisper: FasterWhisper) -> None:
         try:
             size = weights_path.stat().st_size
         except OSError as error:
-            logger.warning("Could not check model file size for %s: %s", weights_path, error)
+            logger.warning(
+                "Could not check model file size for %s: %s", weights_path, error
+            )
             return
-        logger.info("Local model file %s size: %.2f MiB", weights_path, size / (1024 * 1024))
+        logger.info(
+            "Local model file %s size: %.2f MiB", weights_path, size / (1024 * 1024)
+        )
         return
 
     # Use faster-whisper's own mapping: aliases such as "large" are not repository names.
     utils: object = getattr(faster_whisper, "utils", None)
     models: object = getattr(utils, "_MODELS", {})
-    repo_id: object = cast(dict[object, object], models).get(model_name) if isinstance(models, dict) else None
+    repo_id: object = (
+        cast(dict[object, object], models).get(model_name)
+        if isinstance(models, dict)
+        else None
+    )
     if repo_id is None and len(model_name.split("/")) == 2:
         repo_id = model_name
     if not isinstance(repo_id, str):
-        logger.info("Could not determine model repository for %s; file size unavailable", model_name)
+        logger.info(
+            "Could not determine model repository for %s; file size unavailable",
+            model_name,
+        )
         return
     logger.info("Checking model repository: %s", repo_id)
     if os.environ.get("HF_HUB_OFFLINE", "").upper() in {"1", "ON", "YES", "TRUE"}:
-        logger.info("Hugging Face offline mode enabled; remote model file size unavailable")
+        logger.info(
+            "Hugging Face offline mode enabled; remote model file size unavailable"
+        )
         return
 
     endpoint = os.environ.get("HF_ENDPOINT", "https://huggingface.co").rstrip("/")
     try:
-        response = requests.head(f"{endpoint}/{repo_id}/resolve/main/model.bin", timeout=5)
+        response = requests.head(
+            f"{endpoint}/{repo_id}/resolve/main/model.bin", timeout=5
+        )
         response.raise_for_status()
         size_header = response.headers.get("X-Linked-Size")
         if size_header is None and response.status_code == 200:
@@ -77,25 +99,46 @@ def log_model_file_size(model_name: str, faster_whisper: FasterWhisper) -> None:
         size = int(size_header)
         if size < 0:
             raise ValueError("negative model file size")
-        logger.info("Model file %s/model.bin size: %.2f MiB", repo_id, size / (1024 * 1024))
+        logger.info(
+            "Model file %s/model.bin size: %.2f MiB", repo_id, size / (1024 * 1024)
+        )
     except (requests.RequestException, ValueError) as error:
-        logger.warning("Could not check remote model file size for %s: %s", repo_id, error)
+        logger.warning(
+            "Could not check remote model file size for %s: %s", repo_id, error
+        )
 
 
-def load_transcription_model(model_name: str, device: str | None) -> TranscriptionModel:
+def load_transcription_model(
+    model_name: str, device: str | None, verbose: bool = True
+) -> TranscriptionModel:
     try:
         faster_whisper = cast(FasterWhisper, import_module("faster_whisper"))
-    except ImportError:
-        logger.exception("Could not import faster_whisper; install with pip install 'mediascripts[lyrics]'")
+    except ImportError as error:
+        logger.error(
+            "Could not import faster_whisper; install with pip install 'mediascripts[lyrics]': %s",
+            error,
+            exc_info=verbose,
+        )
         raise
     try:
         log_model_file_size(model_name, faster_whisper)
-        logger.info("Loading faster-whisper model %s (device=%s, compute_type=int8)", model_name, device or "auto")
-        model = faster_whisper.WhisperModel(
-            model_name, device=device or "auto", compute_type="int8",
+        logger.info(
+            "Loading faster-whisper model %s (device=%s, compute_type=int8)",
+            model_name,
+            device or "auto",
         )
-    except (OSError, RuntimeError, ValueError):
-        logger.exception("Could not load faster-whisper model %s", model_name)
+        model = faster_whisper.WhisperModel(
+            model_name,
+            device=device or "auto",
+            compute_type="int8",
+        )
+    except (OSError, RuntimeError, ValueError) as error:
+        logger.error(
+            "Could not load faster-whisper model %s: %s",
+            model_name,
+            error,
+            exc_info=verbose,
+        )
         raise
     logger.info("faster-whisper model %s loaded successfully", model_name)
     return model

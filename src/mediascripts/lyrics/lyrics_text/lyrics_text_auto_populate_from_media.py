@@ -84,7 +84,10 @@ def language_for_track(track_path: Path, fallback: str) -> str:
 
 
 def process_track(
-    track_path: Path, model: TranscriptionModel, language: str = "en"
+    track_path: Path,
+    model: TranscriptionModel,
+    language: str = "en",
+    verbose: bool = True,
 ) -> str:
     if not is_eligible(track_path):
         logger.info("[%s] No longer eligible; skipping", track_path)
@@ -113,8 +116,10 @@ def process_track(
         SubprocessError,
         YAMLError,
         JSONWizardError,
-    ):
-        logger.exception("[%s] Failed to transcribe lyrics", track_path)
+    ) as error:
+        logger.error(
+            "[%s] Failed to transcribe lyrics: %s", track_path, error, exc_info=verbose
+        )
         return STATUS_ERROR
 
 
@@ -125,6 +130,7 @@ def main_loop(
     model_name: str = "small",
     language: str = "en",
     device: str | None = None,
+    verbose: bool = False,
 ) -> int:
     if specific_file is not None:
         try:
@@ -149,8 +155,10 @@ def main_loop(
             return 1
         try:
             tracks = find_tracks_missing_lyrics(path, collection=specific_dir is None)
-        except OSError:
-            logger.exception("Could not scan directory: %s", path)
+        except OSError as error:
+            logger.error(
+                "Could not scan directory %s: %s", path, error, exc_info=verbose
+            )
             return 1
     if not tracks:
         logger.info("No tracks are missing lyrics text files; nothing to do")
@@ -160,13 +168,13 @@ def main_loop(
         return 0
 
     try:
-        model = load_transcription_model(model_name, device)
+        model = load_transcription_model(model_name, device, verbose=verbose)
     except (ImportError, OSError, RuntimeError, ValueError):
         return 1
 
     statuses: Counter[str] = Counter()
     for track in tqdm(shuffled_files(tracks), desc="Transcribing lyrics", unit="track"):
-        statuses[process_track(track, model, language)] += 1
+        statuses[process_track(track, model, language, verbose=verbose)] += 1
     logger.info(
         "Batch complete: %d saved, %d skipped, %d errors",
         statuses[STATUS_SAVED],
@@ -216,6 +224,9 @@ def main() -> int:
     parser.add_argument(
         "--cpu", action="store_true", help="Force CPU mode, overriding --device."
     )
+    parser.add_argument(
+        "-v", "--verbose", action="store_true", help="Show exception tracebacks."
+    )
     args = parser.parse_args()
     try:
         return main_loop(
@@ -225,6 +236,7 @@ def main() -> int:
             model_name=args.model,
             language=args.language,
             device="cpu" if args.cpu else args.device,
+            verbose=args.verbose,
         )
     except KeyboardInterrupt:
         logger.info("Interrupted by user; exiting")

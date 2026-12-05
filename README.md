@@ -240,6 +240,7 @@ lyrics-text-auto-populate-from-media --file "/path/to/01 - Track.yml"
 lyrics-text-auto-populate-from-media --dir "/path/to/album"   # non-recursive
 lyrics-text-auto-populate-from-media --transcribe=false      # sorted listing only
 lyrics-text-auto-populate-from-media --cpu --model medium --language en
+lyrics-text-auto-populate-from-media --verbose               # include exception tracebacks
 python -m mediascripts.lyrics.lyrics_text.lyrics_text_auto_populate_from_media --help
 ```
 

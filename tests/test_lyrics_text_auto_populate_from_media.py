@@ -24,9 +24,14 @@ class Model:
     def __init__(self) -> None:
         self.calls: list[tuple[str, str]] = []
 
-    def transcribe(self, audio: str, *, language: str) -> tuple[Iterable[Segment], object]:
+    def transcribe(
+        self, audio: str, *, language: str
+    ) -> tuple[Iterable[Segment], object]:
         self.calls.append((audio, language))
-        return iter([Segment(" First line "), Segment(" "), Segment("Second line")]), object()
+        return (
+            iter([Segment(" First line "), Segment(" "), Segment("Second line")]),
+            object(),
+        )
 
 
 def make_track(directory: Path, name: str = "01 - Track.mp3") -> Path:
@@ -36,7 +41,9 @@ def make_track(directory: Path, name: str = "01 - Track.mp3") -> Path:
     return track
 
 
-def install_model(monkeypatch: pytest.MonkeyPatch, model: Model) -> list[tuple[str, str, str]]:
+def install_model(
+    monkeypatch: pytest.MonkeyPatch, model: Model
+) -> list[tuple[str, str, str]]:
     loads: list[tuple[str, str, str]] = []
 
     class Whisper:
@@ -54,25 +61,34 @@ def install_model(monkeypatch: pytest.MonkeyPatch, model: Model) -> list[tuple[s
 
 @pytest.mark.parametrize("suffix", [".mp3", ".yml", ".yaml", ".YAML"])
 def test_file_argument_transcribes_media_or_yaml(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, suffix: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    suffix: str,
 ) -> None:
     track = make_track(tmp_path, "01 - Track.live.mp3")
     target = track.with_suffix(suffix)
     target.touch()
     model = Model()
     loads = install_model(monkeypatch, model)
-    monkeypatch.setattr(sys, "argv", ["lyrics-text-auto-populate-from-media", "--file", str(target)])
+    monkeypatch.setattr(
+        sys, "argv", ["lyrics-text-auto-populate-from-media", "--file", str(target)]
+    )
     assert text.main() == 0
     assert model.calls == [(str(track), "en")]
     assert loads == [("small", "auto", "int8")]
-    assert track.with_suffix(".txt").read_text(encoding="utf-8") == "First line\nSecond line\n"
+    assert (
+        track.with_suffix(".txt").read_text(encoding="utf-8")
+        == "First line\nSecond line\n"
+    )
     assert text.main() == 0
     assert len(model.calls) == len(loads) == 1
     assert not track.with_suffix(".lrc").exists()
     assert track.read_bytes() == b""
 
 
-def test_directory_selection_ignores_lrc_and_requires_missing_text(tmp_path: Path) -> None:
+def test_directory_selection_ignores_lrc_and_requires_missing_text(
+    tmp_path: Path,
+) -> None:
     first = make_track(tmp_path, "01 - Track.MP3")
     second = make_track(tmp_path, "02 - With LRC.flac")
     second.with_suffix(".lrc").write_text("[00:00.00] Existing LRC")
@@ -86,7 +102,9 @@ def test_directory_selection_ignores_lrc_and_requires_missing_text(tmp_path: Pat
 
 @pytest.mark.parametrize("collection", [False, True])
 def test_batch_loads_once_and_shuffles(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, collection: bool,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    collection: bool,
 ) -> None:
     album = tmp_path / "data" / "Music" / "Artist" / "Album [2000]"
     first = make_track(album, "01 - First.mp3")
@@ -103,21 +121,33 @@ def test_batch_loads_once_and_shuffles(
 
     monkeypatch.setattr(text, "MOONGAS_COLLECTION_ROOTDIR", str(tmp_path))
     monkeypatch.setattr(files.random, "shuffle", reverse)
-    assert text.main_loop(
-        specific_dir=None if collection else album, model_name="medium", language="fr", device="cpu",
-    ) == 0
+    assert (
+        text.main_loop(
+            specific_dir=None if collection else album,
+            model_name="medium",
+            language="fr",
+            device="cpu",
+        )
+        == 0
+    )
     assert loads == [("medium", "cpu", "int8")]
     assert shuffled == [[first, second]]
     assert model.calls == [(str(second), "fr"), (str(first), "fr")]
     assert existing.with_suffix(".txt").read_text() == "existing"
 
 
-@pytest.mark.parametrize("language_codes, expected", [
-    (["es", "en"], "es"),
-    ([], "fr"),
-])
+@pytest.mark.parametrize(
+    "language_codes, expected",
+    [
+        (["es", "en"], "es"),
+        ([], "fr"),
+    ],
+)
 def test_artist_language_overrides_cli_per_track(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, language_codes: list[str], expected: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    language_codes: list[str],
+    expected: str,
 ) -> None:
     artist = tmp_path / "data" / "Music" / "Artist"
     track = make_track(artist / "Album [2000]")
@@ -134,7 +164,8 @@ def test_artist_language_overrides_cli_per_track(
 
 
 def test_collection_uses_each_artists_language(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     music = tmp_path / "data" / "Music"
     first = make_track(music / "First" / "Album [2000]")
@@ -152,16 +183,21 @@ def test_collection_uses_each_artists_language(
     assert dict(model.calls) == {str(first): "es", str(second): "ja"}
 
 
-@pytest.mark.parametrize("content", [
-    "artistData: [",
-    "[]",
-    "artistData: null",
-    "artistData:\n  artistNames: [Artist]\n",
-    "artistData:\n  artistNames: [Artist]\n  city: ''\n  countryCode: ''\n"
-    "  regionCode: ''\n  languageCodes: ['']\n",
-])
+@pytest.mark.parametrize(
+    "content",
+    [
+        "artistData: [",
+        "[]",
+        "artistData: null",
+        "artistData:\n  artistNames: [Artist]\n",
+        "artistData:\n  artistNames: [Artist]\n  city: ''\n  countryCode: ''\n"
+        "  regionCode: ''\n  languageCodes: ['']\n",
+    ],
+)
 def test_invalid_artist_yaml_is_reported(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture, content: str,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    content: str,
 ) -> None:
     artist = tmp_path / "Artist"
     track = make_track(artist / "Album [2000]")
@@ -173,7 +209,9 @@ def test_invalid_artist_yaml_is_reported(
     assert not track.with_suffix(".txt").exists()
 
 
-def test_collection_follows_library_symlinks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_collection_follows_library_symlinks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     data = tmp_path / "collection" / "data"
     data.mkdir(parents=True)
     library = tmp_path / "library"
@@ -187,7 +225,9 @@ def test_collection_follows_library_symlinks(tmp_path: Path, monkeypatch: pytest
     assert text.main_loop(transcribe_enabled=False) == 0
 
 
-def test_artist_language_through_library_symlink(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_artist_language_through_library_symlink(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     data = tmp_path / "collection" / "data"
     data.mkdir(parents=True)
     library = tmp_path / "library"
@@ -207,7 +247,10 @@ def test_artist_language_through_library_symlink(tmp_path: Path, monkeypatch: py
 
 @pytest.mark.parametrize("option", ["--transcribe=false", "--lookup=false"])
 def test_listing_does_not_import_or_shuffle_and_is_sorted(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, option: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    option: str,
 ) -> None:
     second = make_track(tmp_path, "02 - Second.mp3")
     first = make_track(tmp_path, "01 - First.mp3")
@@ -217,18 +260,29 @@ def test_listing_does_not_import_or_shuffle_and_is_sorted(
 
     monkeypatch.setattr(lyrics_text_common, "import_module", unexpected)
     monkeypatch.setattr(files.random, "shuffle", unexpected)
-    monkeypatch.setattr(sys, "argv", ["lyrics-text-auto-populate-from-media", "--dir", str(tmp_path), option])
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["lyrics-text-auto-populate-from-media", "--dir", str(tmp_path), option],
+    )
     with caplog.at_level(logging.INFO):
         assert text.main() == 0
-    assert [r.getMessage() for r in caplog.records if r.getMessage().startswith("Missing:")] == [
-        f"Missing: {first.with_suffix('.txt')}", f"Missing: {second.with_suffix('.txt')}",
+    assert [
+        r.getMessage() for r in caplog.records if r.getMessage().startswith("Missing:")
+    ] == [
+        f"Missing: {first.with_suffix('.txt')}",
+        f"Missing: {second.with_suffix('.txt')}",
     ]
     assert not first.with_suffix(".txt").exists()
 
 
-@pytest.mark.parametrize("reason", ["existing", "broken-link", "no-media", "unsupported"])
+@pytest.mark.parametrize(
+    "reason", ["existing", "broken-link", "no-media", "unsupported"]
+)
 def test_ineligible_tracks_never_transcribe(tmp_path: Path, reason: str) -> None:
-    track = make_track(tmp_path, "Track.json" if reason == "unsupported" else "Track.mp3")
+    track = make_track(
+        tmp_path, "Track.json" if reason == "unsupported" else "Track.mp3"
+    )
     destination = track.with_suffix(".txt")
     if reason == "existing":
         destination.write_text("existing")
@@ -248,7 +302,10 @@ def test_concurrent_text_is_not_overwritten(tmp_path: Path) -> None:
 
     class RacingModel:
         def transcribe(
-            self, audio: str, *, language: str,
+            self,
+            audio: str,
+            *,
+            language: str,
         ) -> tuple[Iterable[Segment], object]:
             track.with_suffix(".txt").write_text("created meanwhile")
             return iter([Segment("new text")]), object()
@@ -260,13 +317,19 @@ def test_concurrent_text_is_not_overwritten(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("failure", ["runtime", "ffmpeg", "none", "empty", "write"])
 def test_processing_errors_do_not_publish_text(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, failure: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    failure: str,
 ) -> None:
     track = make_track(tmp_path)
 
     class FailingModel:
         def transcribe(
-            self, audio: str, *, language: str,
+            self,
+            audio: str,
+            *,
+            language: str,
         ) -> tuple[Iterable[Segment], object]:
             if failure == "runtime":
                 raise RuntimeError("Transcription failed")
@@ -277,8 +340,10 @@ def test_processing_errors_do_not_publish_text(
             return iter([Segment(" " if failure == "empty" else "Lyrics")]), object()
 
     if failure == "write":
+
         def fail_link(source: Path, destination: Path) -> None:
             raise OSError("Disk failure")
+
         monkeypatch.setattr(lyrics_common.os, "link", fail_link)
     assert text.process_track(track, FailingModel()) == text.STATUS_ERROR
     assert "Failed to transcribe lyrics" in caplog.text
@@ -286,13 +351,18 @@ def test_processing_errors_do_not_publish_text(
     assert not list(tmp_path.glob(".*.tmp"))
 
 
-def test_batch_continues_after_error_and_returns_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_batch_continues_after_error_and_returns_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     bad = make_track(tmp_path, "01 - Bad.mp3")
     good = make_track(tmp_path, "02 - Good.mp3")
 
     class MixedModel(Model):
         def transcribe(
-            self, audio: str, *, language: str,
+            self,
+            audio: str,
+            *,
+            language: str,
         ) -> tuple[Iterable[Segment], object]:
             if audio == str(bad):
                 raise RuntimeError("Bad audio")
@@ -306,7 +376,10 @@ def test_batch_continues_after_error_and_returns_failure(tmp_path: Path, monkeyp
 
 @pytest.mark.parametrize("failure", ["import", "load"])
 def test_setup_failure_is_reported(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, failure: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    failure: str,
 ) -> None:
     track = make_track(tmp_path)
 
@@ -321,20 +394,31 @@ def test_setup_failure_is_reported(
 
     monkeypatch.setattr(lyrics_text_common, "import_module", load)
     assert text.main_loop(specific_file=track) == 1
-    assert ("Could not import" if failure == "import" else "Could not load") in caplog.text
+    assert (
+        "Could not import" if failure == "import" else "Could not load"
+    ) in caplog.text
     assert not track.with_suffix(".txt").exists()
 
 
-@pytest.mark.parametrize("target", ["missing-file", "unsupported-file", "missing-dir", "yaml-without-media"])
+@pytest.mark.parametrize(
+    "target", ["missing-file", "unsupported-file", "missing-dir", "yaml-without-media"]
+)
 def test_invalid_targets_fail(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture, target: str,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    target: str,
 ) -> None:
     if target == "missing-dir":
         result = text.main_loop(specific_dir=tmp_path / "missing")
     else:
-        path = tmp_path / {
-            "missing-file": "missing.mp3", "unsupported-file": "metadata.json", "yaml-without-media": "Track.yml",
-        }[target]
+        path = (
+            tmp_path
+            / {
+                "missing-file": "missing.mp3",
+                "unsupported-file": "metadata.json",
+                "yaml-without-media": "Track.yml",
+            }[target]
+        )
         if target != "missing-file":
             path.touch()
         result = text.main_loop(specific_file=path)
@@ -342,7 +426,9 @@ def test_invalid_targets_fail(
     assert caplog.records
 
 
-def test_no_work_does_not_load_whisper(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_no_work_does_not_load_whisper(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     def unexpected(name: str) -> None:
         pytest.fail("No-work run must not load faster-whisper")
 
@@ -352,29 +438,109 @@ def test_no_work_does_not_load_whisper(tmp_path: Path, monkeypatch: pytest.Monke
 
 @pytest.mark.parametrize(
     "options,device",
-    [([], None), (["--device", "cuda"], "cuda"), (["--cpu"], "cpu"),
-     (["--cpu", "--device", "cuda"], "cpu"), (["--device", "cuda", "--cpu"], "cpu")],
+    [
+        ([], None),
+        (["--device", "cuda"], "cuda"),
+        (["--cpu"], "cpu"),
+        (["--cpu", "--device", "cuda"], "cpu"),
+        (["--device", "cuda", "--cpu"], "cpu"),
+    ],
 )
 def test_cli_model_options(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, options: list[str], device: str | None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    options: list[str],
+    device: str | None,
 ) -> None:
     track = make_track(tmp_path)
     model = Model()
     loads = install_model(monkeypatch, model)
-    monkeypatch.setattr(sys, "argv", [
-        "lyrics-text-auto-populate-from-media", "--file", str(track),
-        "--model", "medium", "--language", "fr", *options,
-    ])
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "lyrics-text-auto-populate-from-media",
+            "--file",
+            str(track),
+            "--model",
+            "medium",
+            "--language",
+            "fr",
+            *options,
+        ],
+    )
     assert text.main() == 0
     assert loads == [("medium", device or "auto", "int8")]
     assert model.calls == [(str(track), "fr")]
 
 
 def test_cli_rejects_conflicting_targets(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(sys, "argv", ["lyrics-text-auto-populate-from-media", "--file", "track.mp3", "--dir", "."])
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["lyrics-text-auto-populate-from-media", "--file", "track.mp3", "--dir", "."],
+    )
     with pytest.raises(SystemExit) as exc:
         text.main()
     assert exc.value.code == 2
+
+
+@pytest.mark.parametrize("option", [None, "-v", "--verbose"])
+@pytest.mark.parametrize("failure", ["scan", "import", "load", "transcribe"])
+def test_cli_error_tracebacks_are_optional(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    option: str | None,
+    failure: str,
+) -> None:
+    track = make_track(tmp_path)
+
+    class FailingModel(Model):
+        def transcribe(
+            self, audio: str, *, language: str
+        ) -> tuple[Iterable[Segment], object]:
+            raise RuntimeError("transcription failure")
+
+    def fail_scan(path: Path, collection: bool = False) -> list[Path]:
+        raise OSError("scan failure")
+
+    def fail_import(name: str) -> object:
+        raise ImportError("import failure")
+
+    class FailingWhisper:
+        def WhisperModel(self, name: str, *, device: str, compute_type: str) -> Model:
+            raise RuntimeError("load failure")
+
+    if failure == "scan":
+        monkeypatch.setattr(text, "find_tracks_missing_lyrics", fail_scan)
+    elif failure == "import":
+        monkeypatch.setattr(lyrics_text_common, "import_module", fail_import)
+    elif failure == "load":
+        monkeypatch.setattr(
+            lyrics_text_common, "import_module", lambda name: FailingWhisper()
+        )
+        monkeypatch.setattr(
+            lyrics_text_common, "log_model_file_size", lambda *args: None
+        )
+    else:
+        install_model(monkeypatch, FailingModel())
+        monkeypatch.setattr(
+            lyrics_text_common, "log_model_file_size", lambda *args: None
+        )
+
+    args = ["lyrics-text-auto-populate-from-media", "--dir", str(tmp_path)]
+    if option is not None:
+        args.append(option)
+    monkeypatch.setattr(sys, "argv", args)
+
+    assert text.main() == 1
+    assert (
+        f"{failure if failure != 'transcribe' else 'transcription'} failure"
+        in caplog.text
+    )
+    assert ("Traceback (most recent call last)" in caplog.text) is (option is not None)
+    assert not track.with_suffix(".txt").exists()
 
 
 def test_console_script_is_registered() -> None:
