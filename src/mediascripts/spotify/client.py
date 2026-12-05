@@ -3,7 +3,9 @@
 import json
 import logging
 import math
+import re
 import time
+from collections.abc import Callable
 from typing import TypedDict
 from urllib.parse import urlencode
 
@@ -15,6 +17,7 @@ from mediascripts.acoustid.recording_yaml import is_list, is_mapping
 logger = logging.getLogger(__name__)
 TOKEN_URL = "https://accounts.spotify.com/api/token"
 SEARCH_URL = "https://api.spotify.com/v1/search"
+LABS_URL = "https://labs.api.listenbrainz.org/spotify-id-from-mbid/json"
 MIN_SLEEP = 1.01
 MAX_ATTEMPTS = 5
 USER_AGENT = "moongas-mediascripts/1.2.7"
@@ -28,7 +31,7 @@ class SpotifyTrack(TypedDict):
     name: str
     id: str
     external_urls: SpotifyExternalUrls
-    api_data: dict[str, object]
+    api_data: dict[str, object] | None
 
 
 class SpotifyHTTPError(ValueError):
@@ -44,6 +47,55 @@ def search_params(isrc: str) -> dict[str, str]:
 
 def search_url(isrc: str) -> str:
     return f"{SEARCH_URL}?{urlencode(search_params(isrc))}"
+
+
+def labs_url(recording_id: str) -> str:
+    return f"{LABS_URL}?{urlencode({'recording_mbid': recording_id})}"
+
+
+def get_track_by_recording_id(recording_id: str) -> list[SpotifyTrack]:
+    response = requests.get(
+        LABS_URL,
+        params={"recording_mbid": recording_id},
+        headers={"User-Agent": USER_AGENT},
+        timeout=30,
+    )
+    response.raise_for_status()
+    payload: object = response.json()
+    if not is_list(payload):
+        raise ValueError("ListenBrainz response must be a JSON list")
+    if not payload:
+        return []
+    result = payload[0]
+    if not is_mapping(result):
+        raise ValueError("ListenBrainz response must contain an object")
+    ids = result.get("spotify_track_ids")
+    if ids is None:
+        return []
+    if not is_list(ids):
+        raise ValueError("ListenBrainz response must contain spotify_track_ids")
+    tracks: list[SpotifyTrack] = []
+    seen: set[str] = set()
+    for track_id in ids:
+        if not isinstance(track_id, str) or not re.fullmatch(
+            r"[A-Za-z0-9]{22}", track_id
+        ):
+            raise ValueError(
+                "ListenBrainz response contains an invalid Spotify track ID"
+            )
+        if track_id not in seen:
+            seen.add(track_id)
+            tracks.append(
+                {
+                    "name": "",
+                    "id": track_id,
+                    "external_urls": {
+                        "spotify": f"https://open.spotify.com/track/{track_id}"
+                    },
+                    "api_data": None,
+                }
+            )
+    return tracks
 
 
 def retry_after_seconds(response: requests.Response) -> float:
@@ -127,14 +179,22 @@ def get_access_token(client_id: str, client_secret: str) -> str:
 
 
 def get_track_by_isrc(isrc: str, access_token: str) -> list[SpotifyTrack]:
+    return get_tracks(search_params(isrc), access_token)
+
+
+def get_track_by_metadata(query: str, access_token: str) -> list[SpotifyTrack]:
+    return get_tracks({"q": query, "type": "track", "limit": "10"}, access_token)
+
+
+def get_tracks(params: dict[str, str], access_token: str) -> list[SpotifyTrack]:
     logger.info(
         "Spotify request: GET %s headers={Authorization: [REDACTED]} timeout=30s",
-        search_url(isrc),
+        f"{SEARCH_URL}?{urlencode(params)}",
     )
     response = requests.get(
         SEARCH_URL,
         headers={"Authorization": f"Bearer {access_token}", "User-Agent": USER_AGENT},
-        params=search_params(isrc),
+        params=params,
         timeout=30,
     )
     payload = response_payload(response, (access_token,))
@@ -198,6 +258,7 @@ class SpotifyClient:
         self.extra_sleep = 0.0
         self.cache: dict[str, list[SpotifyTrack]] = {}
         self.failed: set[str] = set()
+        self.labs_cache: dict[str, list[SpotifyTrack]] = {}
 
     def safe(self, text: str) -> str:
         for secret in self.secrets:
@@ -211,16 +272,49 @@ class SpotifyClient:
             deadline = max(deadline, self.last_request + self.sleep + self.extra_sleep)
         delay = max(0, deadline - now)
         if delay:
-            logger.info("Sleeping %.3f second(s) before next Spotify request", delay)
+            logger.info("Sleeping %.3f second(s) before next lookup request", delay)
             time.sleep(delay)
         self.last_request = time.monotonic()
 
+    def lookup_recording(self, recording_id: str) -> list[SpotifyTrack]:
+        if recording_id not in self.labs_cache:
+            self.wait()
+            try:
+                self.labs_cache[recording_id] = get_track_by_recording_id(recording_id)
+            except (ValueError, requests.RequestException) as error:
+                logger.warning(
+                    "ListenBrainz lookup for %s failed: %s",
+                    recording_id,
+                    self.safe(str(error)),
+                )
+                self.labs_cache[recording_id] = []
+        return self.labs_cache[recording_id]
+
     def lookup(self, isrc: str) -> list[SpotifyTrack]:
-        if isrc in self.failed:
-            raise ValueError(f"Spotify lookup for {isrc} already failed this run")
-        if isrc in self.cache:
-            logger.info("Using cached Spotify result for %s", isrc)
-            return self.cache[isrc]
+        return self._lookup(
+            isrc, isrc, "ISRC", lambda token: get_track_by_isrc(isrc, token)
+        )
+
+    def lookup_metadata(self, query: str) -> list[SpotifyTrack]:
+        return self._lookup(
+            f"metadata:{query}",
+            query,
+            "metadata",
+            lambda token: get_track_by_metadata(query, token),
+        )
+
+    def _lookup(
+        self,
+        key: str,
+        value: str,
+        kind: str,
+        search: Callable[[str], list[SpotifyTrack]],
+    ) -> list[SpotifyTrack]:
+        if key in self.failed:
+            raise ValueError(f"Spotify lookup for {value} already failed this run")
+        if key in self.cache:
+            logger.info("Using cached Spotify result for %s", value)
+            return self.cache[key]
         for attempt in range(1, MAX_ATTEMPTS + 1):
             try:
                 if not self.token:
@@ -228,14 +322,14 @@ class SpotifyClient:
                     self.token = get_access_token(self.client_id, self.client_secret)
                     self.secrets.append(self.token)
                 self.wait()
-                result = get_track_by_isrc(isrc, self.token)
+                result = search(self.token)
                 self.extra_sleep = max(0, round(self.extra_sleep - 0.1, 3))
-                self.cache[isrc] = result
+                self.cache[key] = result
                 return result
             except (ValueError, requests.RequestException) as error:
                 logger.warning(
                     "Spotify lookup for %s failed (attempt %d/%d): %s",
-                    isrc,
+                    self.safe(value),
                     attempt,
                     MAX_ATTEMPTS,
                     self.safe(str(error)),
@@ -253,7 +347,7 @@ class SpotifyClient:
                         )
                     elif 400 <= error.status < 500:
                         break
-        self.failed.add(isrc)
+        self.failed.add(key)
         raise ValueError(
-            f"Giving up on Spotify ISRC {isrc}; leaving its fields unchanged"
+            f"Giving up on Spotify {kind} {self.safe(value)}; leaving its fields unchanged"
         )

@@ -400,6 +400,17 @@ def test_musicbrainz_isrcs_are_deduplicated_with_streaming_data() -> None:
     assert document == original
 
 
+def test_recording_id_without_isrc_is_eligible() -> None:
+    recording_id = "7c5063ed-c7c7-4373-90a6-71e59f3bed60"
+    entry: dict[str, object] = {
+        "musicBrainzData": {"recordings": [{"id": recording_id}]}
+    }
+    assert track_yaml.identifier_entries({"trackIdData": entry}, Path("track.yml")) == [
+        (entry, [])
+    ]
+    assert track_yaml.recording_ids(entry) == [recording_id]
+
+
 def test_falls_back_to_next_isrc_after_no_match(
     track: Path, api: tuple[MagicMock, MagicMock]
 ) -> None:
@@ -407,6 +418,611 @@ def test_falls_back_to_next_isrc_after_no_match(
     assert spotify.run(specific_file=track)
     assert api[1].call_count == 2
     assert spotify_entry(entries(load(track))[0])["trackId"] == "track-id"
+
+
+RECORDING_ID = "7c5063ed-c7c7-4373-90a6-71e59f3bed60"
+LABS_TRACK_ID = "4uLU6hMCjMI75M1A2tKUQC"
+LABS_RESULT: dict[str, object] = {"spotify_track_ids": [LABS_TRACK_ID]}
+
+
+def test_listenbrainz_request_returns_mapping(monkeypatch: pytest.MonkeyPatch) -> None:
+    get = MagicMock()
+    get.return_value.json.return_value = [LABS_RESULT]
+    monkeypatch.setattr(spotify_api.requests, "get", get)
+    result = spotify_api.get_track_by_recording_id(RECORDING_ID)
+    assert len(result) == 1
+    assert result[0]["id"] == LABS_TRACK_ID
+    assert result[0]["api_data"] is None
+    assert get.call_args.args == (spotify_api.LABS_URL,)
+    assert get.call_args.kwargs["params"] == {"recording_mbid": RECORDING_ID}
+    assert get.call_args.kwargs["timeout"] == 30
+
+
+@pytest.mark.parametrize(
+    "payload", [[], [{"spotify_track_ids": []}], [{"spotify_track_ids": None}]]
+)
+def test_listenbrainz_empty_mapping(
+    monkeypatch: pytest.MonkeyPatch, payload: object
+) -> None:
+    get = MagicMock()
+    get.return_value.json.return_value = payload
+    monkeypatch.setattr(spotify_api.requests, "get", get)
+    assert spotify_api.get_track_by_recording_id(RECORDING_ID) == []
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {},
+        [None],
+        [{"spotify_track_ids": "invalid"}],
+        [{"spotify_track_ids": ["bad/id"]}],
+        [{"spotify_track_ids": [LABS_TRACK_ID, "bad/id"]}],
+    ],
+)
+def test_listenbrainz_invalid_mapping(
+    monkeypatch: pytest.MonkeyPatch, payload: object
+) -> None:
+    get = MagicMock()
+    get.return_value.json.return_value = payload
+    monkeypatch.setattr(spotify_api.requests, "get", get)
+    with pytest.raises(ValueError):
+        spotify_api.get_track_by_recording_id(RECORDING_ID)
+
+
+@pytest.mark.parametrize("isrc", [None, "USABC9500001"])
+def test_listenbrainz_match_avoids_spotify_api(
+    track: Path,
+    api: tuple[MagicMock, MagicMock],
+    monkeypatch: pytest.MonkeyPatch,
+    isrc: str | None,
+) -> None:
+    track.write_text(
+        CORE
+        + f"trackIdData: {{musicBrainzData: {{recordings: [{{id: {RECORDING_ID}, isrcs: {json.dumps([isrc] if isrc else [])}}}]}}}}\n"
+    )
+    get = MagicMock()
+    get.return_value.json.return_value = [LABS_RESULT]
+    monkeypatch.setattr(spotify_api.requests, "get", get)
+    assert spotify.run(specific_file=track)
+    assert spotify_entry(entries(load(track))[0]) == {
+        "streamingService": "spotify",
+        "trackUrl": f"https://open.spotify.com/track/{LABS_TRACK_ID}",
+        "trackId": LABS_TRACK_ID,
+        "apiData": None,
+        "isrc": isrc,
+    }
+    for mock in api:
+        mock.assert_not_called()
+    get.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [None, requests.ConnectionError("unavailable"), ValueError("invalid response")],
+)
+def test_listenbrainz_no_match_or_error_falls_back_to_spotify(
+    track: Path,
+    api: tuple[MagicMock, MagicMock],
+    monkeypatch: pytest.MonkeyPatch,
+    failure: Exception | None,
+) -> None:
+    track.write_text(
+        CORE
+        + f"trackIdData: {{musicBrainzData: {{recordings: [{{id: {RECORDING_ID}, isrcs: [USABC9500001]}}]}}}}\n"
+    )
+    lookup = MagicMock(return_value=[], side_effect=failure)
+    monkeypatch.setattr(spotify_api, "get_track_by_recording_id", lookup)
+    assert spotify.run(specific_file=track)
+    lookup.assert_called_once_with(RECORDING_ID)
+    api[1].assert_called_once_with("USABC9500001", "access-token")
+    assert spotify_entry(entries(load(track))[0])["trackId"] == MATCH["id"]
+
+
+@pytest.mark.parametrize("has_recording", [False, True])
+def test_metadata_search_without_isrc(
+    track: Path,
+    api: tuple[MagicMock, MagicMock],
+    monkeypatch: pytest.MonkeyPatch,
+    has_recording: bool,
+) -> None:
+    original = "trackData: {title: Song, artist: Artist}\n"
+    if has_recording:
+        original += f"trackIdData: {{musicBrainzData: {{recordings: [{{id: {RECORDING_ID}}}]}}}}\n"
+    track.write_text(original)
+    labs = MagicMock(return_value=[])
+    monkeypatch.setattr(spotify_api, "get_track_by_recording_id", labs)
+    get = MagicMock()
+    get.return_value.status_code = 200
+    get.return_value.json.return_value = RAW_API_RESPONSE
+    monkeypatch.setattr(spotify_api.requests, "get", get)
+    assert spotify.run(specific_file=track)
+    saved = spotify_entry(entries(load(track))[0])
+    assert saved["trackId"] == MATCH["id"]
+    assert saved["apiData"] == RAW_API_RESPONSE
+    assert saved["isrc"] is None
+    assert get.call_args.kwargs["params"] == {
+        "q": 'track:"Song" artist:"Artist"',
+        "type": "track",
+        "limit": "10",
+    }
+    assert labs.call_count == int(has_recording)
+    api[1].assert_not_called()
+
+
+@pytest.mark.parametrize("successful_tier", [1, 2, 3])
+def test_metadata_search_tries_tiers_until_a_match(
+    track: Path,
+    api: tuple[MagicMock, MagicMock],
+    monkeypatch: pytest.MonkeyPatch,
+    successful_tier: int,
+) -> None:
+    original = 'trackData: {title: "Song [2011 Remaster]", artist: "Artist feat. Guest", album: "Album"}\n'
+    track.write_text(original)
+    search = MagicMock(side_effect=[[]] * (successful_tier - 1) + [[MATCH]])
+    monkeypatch.setattr(spotify_api, "get_track_by_metadata", search)
+    assert spotify.run(specific_file=track)
+    queries = [
+        'track:"Song" artist:"Artist" album:"Album"',
+        'track:"Song" artist:"Artist"',
+        "Song Artist",
+    ]
+    assert search.call_args_list == [
+        call(query, "access-token") for query in queries[:successful_tier]
+    ]
+    assert spotify_entry(entries(load(track))[0])["trackId"] == MATCH["id"]
+    assert track.with_name(track.name + ".bak").read_text() == original
+    api[1].assert_not_called()
+
+
+def test_metadata_http_tiers_include_limit_and_keep_last_response(
+    track: Path,
+    api: tuple[MagicMock, MagicMock],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    track.write_text(
+        "trackData: {title: Song, artist: Artist, album: 'Album - Remastered 2020'}\n"
+    )
+    empty_response = MagicMock(status_code=200)
+    empty_response.json.return_value = {"tracks": {"items": []}}
+    matched_response = MagicMock(status_code=200)
+    matched_response.json.return_value = RAW_API_RESPONSE
+    get = MagicMock(side_effect=[empty_response, empty_response, matched_response])
+    monkeypatch.setattr(spotify_api.requests, "get", get)
+    assert spotify.run(specific_file=track)
+    assert [request.kwargs["params"] for request in get.call_args_list] == [
+        {"q": query, "type": "track", "limit": "10"}
+        for query in (
+            'track:"Song" artist:"Artist" album:"Album"',
+            'track:"Song" artist:"Artist"',
+            "Song Artist",
+        )
+    ]
+    assert spotify_entry(entries(load(track))[0])["apiData"] == RAW_API_RESPONSE
+    api[1].assert_not_called()
+
+
+@pytest.mark.parametrize("album", [None, "", "  ", 12])
+def test_metadata_queries_skip_album_tier_without_album(album: object) -> None:
+    assert spotify.metadata_search_queries(
+        {"title": "Song", "artist": "Artist", "album": album}
+    ) == ['track:"Song" artist:"Artist"', "Song Artist"]
+
+
+def test_metadata_queries_quote_tags_and_keep_keyword_tier_unquoted() -> None:
+    assert spotify.metadata_search_queries(
+        {"title": 'Song "Title"', "artist": 'Artist "Name"'}
+    ) == [
+        'track:"Song \\"Title\\"" artist:"Artist \\"Name\\""',
+        "Song Title Artist Name",
+    ]
+
+
+def test_metadata_tier_failure_stops_fallback_without_writing(
+    track: Path,
+    api: tuple[MagicMock, MagicMock],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original = "trackData: {title: Song, artist: Artist, album: Album}\n"
+    track.write_text(original)
+    search = MagicMock(side_effect=[[], spotify_api.SpotifyHTTPError(403)])
+    monkeypatch.setattr(spotify_api, "get_track_by_metadata", search)
+    assert not spotify.run(specific_file=track)
+    assert search.call_args_list == [
+        call('track:"Song" artist:"Artist" album:"Album"', "access-token"),
+        call('track:"Song" artist:"Artist"', "access-token"),
+    ]
+    assert track.read_text() == original
+    assert not track.with_name(track.name + ".bak").exists()
+    api[1].assert_not_called()
+
+
+def test_offline_metadata_previews_all_album_tiers(
+    track: Path,
+    api: tuple[MagicMock, MagicMock],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    track.write_text("trackData: {title: Song, artist: Artist, album: Album}\n")
+    get = MagicMock()
+    monkeypatch.setattr(spotify_api.requests, "get", get)
+    assert spotify.run(specific_file=track, dry_run=True, offline=True)
+    assert capsys.readouterr().out.splitlines() == [
+        f"{spotify_api.SEARCH_URL}?q=track%3A%22Song%22+artist%3A%22Artist%22+album%3A%22Album%22&type=track&limit=10",
+        f"{spotify_api.SEARCH_URL}?q=track%3A%22Song%22+artist%3A%22Artist%22&type=track&limit=10",
+        f"{spotify_api.SEARCH_URL}?q=Song+Artist&type=track&limit=10",
+    ]
+    get.assert_not_called()
+    for mock in api:
+        mock.assert_not_called()
+
+
+def test_metadata_tiers_cache_empty_and_successful_results_across_files(
+    tmp_path: Path,
+    api: tuple[MagicMock, MagicMock],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first = tmp_path / "01 - First.yml"
+    second = tmp_path / "02 - Second.yml"
+    for path in (first, second):
+        path.write_text("trackData: {title: Song, artist: Artist, album: Album}\n")
+    search = MagicMock(side_effect=[[], [MATCH]])
+    monkeypatch.setattr(spotify_api, "get_track_by_metadata", search)
+    assert spotify.run(specific_dir=tmp_path)
+    assert search.call_args_list == [
+        call('track:"Song" artist:"Artist" album:"Album"', "access-token"),
+        call('track:"Song" artist:"Artist"', "access-token"),
+    ]
+    for path in (first, second):
+        assert spotify_entry(entries(load(path))[0])["trackId"] == MATCH["id"]
+    api[1].assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("title", "artist", "query"),
+    [
+        (
+            "  Song   [2011 Remaster]  ",
+            "  The   Artist  ",
+            'track:"Song" artist:"The Artist"',
+        ),
+        ("Song - Remastered 2020", "Artist", 'track:"Song" artist:"Artist"'),
+        ("Song ( 2011 REMASTERED )", "Artist", 'track:"Song" artist:"Artist"'),
+        ("Song \u2013 Remastered", "Artist", 'track:"Song" artist:"Artist"'),
+        (
+            "Cafe\u0301\u00a0  Song",
+            "Beyonce\u0301",
+            'track:"Caf\u00e9 Song" artist:"Beyonc\u00e9"',
+        ),
+        ("(Remastered)", "Artist", 'track:"(Remastered)" artist:"Artist"'),
+        (
+            "Song (2011 Live Remaster)",
+            "Artist",
+            'track:"Song (2011 Live Remaster)" artist:"Artist"',
+        ),
+        (
+            "Song (Live Remix)",
+            "Artist feat. Guest",
+            'track:"Song (Live Remix)" artist:"Artist"',
+        ),
+    ],
+)
+def test_metadata_query_normalizes_tags_without_changing_yaml(
+    track: Path,
+    api: tuple[MagicMock, MagicMock],
+    monkeypatch: pytest.MonkeyPatch,
+    title: str,
+    artist: str,
+    query: str,
+) -> None:
+    original = (
+        f"trackData: {{title: {json.dumps(title)}, artist: {json.dumps(artist)}}}\n"
+    )
+    track.write_text(original)
+    search = MagicMock(return_value=[MATCH])
+    monkeypatch.setattr(spotify_api, "get_track_by_metadata", search)
+    assert spotify.run(specific_file=track)
+    search.assert_called_once_with(query, "access-token")
+    document = load(track)
+    assert document["trackData"] == {"title": title, "artist": artist}
+    assert track.with_name(track.name + ".bak").read_text() == original
+    api[1].assert_not_called()
+
+
+def test_offline_metadata_query_uses_normalized_tags(
+    track: Path,
+    api: tuple[MagicMock, MagicMock],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    original = (
+        'trackData: {title: " Song  [2020 Remaster] ", artist: " The   Artist "}\n'
+    )
+    track.write_text(original)
+    assert spotify.run(specific_file=track, dry_run=True, offline=True)
+    assert capsys.readouterr().out.splitlines() == [
+        f"{spotify_api.SEARCH_URL}?q=track%3A%22Song%22+artist%3A%22The+Artist%22&type=track&limit=10",
+        f"{spotify_api.SEARCH_URL}?q=Song+The+Artist&type=track&limit=10",
+    ]
+    assert track.read_text() == original
+    for mock in api:
+        mock.assert_not_called()
+
+
+def test_metadata_search_is_not_used_when_isrcs_exist(
+    track: Path,
+    api: tuple[MagicMock, MagicMock],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    track.write_text(
+        TRACK.replace("  title: Song\n", "  title: Song\n  artist: Artist\n")
+    )
+    api[1].return_value = []
+    metadata = MagicMock()
+    monkeypatch.setattr(spotify_api, "get_track_by_metadata", metadata)
+    original = track.read_text()
+    assert spotify.run(specific_file=track)
+    assert api[1].call_count == 2
+    metadata.assert_not_called()
+    assert track.read_text() == original
+
+
+def test_listenbrainz_match_skips_metadata_search(
+    track: Path,
+    api: tuple[MagicMock, MagicMock],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    track.write_text(
+        f"trackData: {{title: Song, artist: Artist}}\ntrackIdData: "
+        f"{{musicBrainzData: {{recordings: [{{id: {RECORDING_ID}}}]}}}}\n"
+    )
+    match: spotify_api.SpotifyTrack = {
+        "name": "",
+        "id": LABS_TRACK_ID,
+        "external_urls": {"spotify": f"https://open.spotify.com/track/{LABS_TRACK_ID}"},
+        "api_data": None,
+    }
+    monkeypatch.setattr(
+        spotify_api, "get_track_by_recording_id", MagicMock(return_value=[match])
+    )
+    metadata = MagicMock()
+    monkeypatch.setattr(spotify_api, "get_track_by_metadata", metadata)
+    assert spotify.run(specific_file=track)
+    metadata.assert_not_called()
+    for mock in api:
+        mock.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "metadata", ["title: Song", "artist: Artist", "title: '', artist: Artist"]
+)
+def test_metadata_search_requires_title_and_artist(
+    track: Path,
+    api: tuple[MagicMock, MagicMock],
+    monkeypatch: pytest.MonkeyPatch,
+    metadata: str,
+) -> None:
+    original = f"trackData: {{{metadata}}}\n"
+    track.write_text(original)
+    search = MagicMock()
+    monkeypatch.setattr(spotify_api, "get_track_by_metadata", search)
+    assert spotify.run(specific_file=track)
+    search.assert_not_called()
+    assert track.read_text() == original
+    api[0].assert_not_called()
+
+
+def test_metadata_search_no_match_leaves_file_unchanged(
+    track: Path,
+    api: tuple[MagicMock, MagicMock],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original = "trackData: {title: Song, artist: Artist}\n"
+    track.write_text(original)
+    search = MagicMock(return_value=[])
+    monkeypatch.setattr(spotify_api, "get_track_by_metadata", search)
+    assert spotify.run(specific_file=track)
+    assert search.call_args_list == [
+        call('track:"Song" artist:"Artist"', "access-token"),
+        call("Song Artist", "access-token"),
+    ]
+    assert track.read_text() == original
+    assert not track.with_name(track.name + ".bak").exists()
+    api[1].assert_not_called()
+
+
+def test_metadata_offline_prints_search_url_without_requests(
+    track: Path,
+    api: tuple[MagicMock, MagicMock],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    track.write_text("trackData: {title: 'Song & Dance', artist: 'The Artist'}\n")
+    monkeypatch.delenv("SPOTIFY_API_CLIENT_ID")
+    monkeypatch.delenv("SPOTIFY_API_CLIENT_SECRET")
+    get = MagicMock()
+    monkeypatch.setattr(spotify_api.requests, "get", get)
+    assert spotify.run(specific_file=track, dry_run=True, offline=True)
+    assert capsys.readouterr().out.splitlines() == [
+        f"{spotify_api.SEARCH_URL}?q=track%3A%22Song+%26+Dance%22+artist%3A%22The+Artist%22&type=track&limit=10",
+        f"{spotify_api.SEARCH_URL}?q=Song+%26+Dance+The+Artist&type=track&limit=10",
+    ]
+    get.assert_not_called()
+    for mock in api:
+        mock.assert_not_called()
+
+
+def test_metadata_lookup_retries_and_caches(
+    api: tuple[MagicMock, MagicMock],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    search = MagicMock(side_effect=[spotify_api.SpotifyHTTPError(401), [MATCH]])
+    monkeypatch.setattr(spotify_api, "get_track_by_metadata", search)
+    client = spotify_api.SpotifyClient("client", "secret", spotify_api.MIN_SLEEP)
+    assert client.lookup_metadata("track:Song artist:Artist") == [MATCH]
+    assert client.lookup_metadata("track:Song artist:Artist") == [MATCH]
+    assert search.call_count == 2
+    assert api[0].call_count == 2
+    api[1].assert_not_called()
+
+
+def test_metadata_lookup_failure_does_not_write(
+    track: Path,
+    api: tuple[MagicMock, MagicMock],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original = "trackData: {title: Song, artist: Artist}\n"
+    track.write_text(original)
+    search = MagicMock(side_effect=requests.Timeout("timeout"))
+    monkeypatch.setattr(spotify_api, "get_track_by_metadata", search)
+    assert not spotify.run(specific_file=track)
+    assert search.call_count == spotify_api.MAX_ATTEMPTS
+    assert track.read_text() == original
+    assert not track.with_name(track.name + ".bak").exists()
+    api[1].assert_not_called()
+
+
+@pytest.mark.parametrize("force", [False, True])
+def test_metadata_lookup_respects_existing_spotify_entry(
+    track: Path,
+    api: tuple[MagicMock, MagicMock],
+    monkeypatch: pytest.MonkeyPatch,
+    force: bool,
+) -> None:
+    original = (
+        "trackData: {title: Song, artist: Artist}\ntrackIdData:\n  streamingData:\n"
+        "    - {streamingService: spotify, trackId: old, trackUrl: old-url, apiData: null}\n"
+    )
+    track.write_text(original)
+    search = MagicMock(return_value=[MATCH])
+    monkeypatch.setattr(spotify_api, "get_track_by_metadata", search)
+    assert spotify.run(specific_file=track, force=force)
+    if force:
+        search.assert_called_once()
+        assert spotify_entry(entries(load(track))[0])["trackId"] == MATCH["id"]
+        assert track.with_name(track.name + ".bak").read_text() == original
+    else:
+        search.assert_not_called()
+        assert track.read_text() == original
+        api[0].assert_not_called()
+    api[1].assert_not_called()
+
+
+def test_listenbrainz_creates_entries_for_all_spotify_ids(
+    track: Path,
+    api: tuple[MagicMock, MagicMock],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    second_id = "068MfdXLaZoUOI8j1riVlj"
+    track.write_text(
+        CORE
+        + f"trackIdData: {{musicBrainzData: {{recordings: [{{id: {RECORDING_ID}}}]}}}}\n"
+    )
+    get = MagicMock()
+    get.return_value.json.return_value = [
+        {"spotify_track_ids": [LABS_TRACK_ID, second_id, LABS_TRACK_ID]}
+    ]
+    monkeypatch.setattr(spotify_api.requests, "get", get)
+    assert spotify.run(specific_file=track)
+    streaming = entries(load(track))[0]["streamingData"]
+    assert spotify.is_list(streaming)
+    assert streaming == [
+        {
+            "streamingService": "spotify",
+            "trackUrl": f"https://open.spotify.com/track/{track_id}",
+            "trackId": track_id,
+            "apiData": None,
+            "isrc": None,
+        }
+        for track_id in (LABS_TRACK_ID, second_id)
+    ]
+    for mock in api:
+        mock.assert_not_called()
+
+
+def test_listenbrainz_force_updates_by_track_id_without_duplicates(
+    track: Path,
+    api: tuple[MagicMock, MagicMock],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    second_id = "068MfdXLaZoUOI8j1riVlj"
+    track.write_text(
+        CORE
+        + f"trackIdData:\n  musicBrainzData: {{recordings: [{{id: {RECORDING_ID}}}]}}\n"
+        + "  streamingData:\n"
+        + f"    - {{streamingService: spotify, trackId: {LABS_TRACK_ID}, "
+        + f"trackUrl: 'https://open.spotify.com/track/{LABS_TRACK_ID}', apiData: {{old: data}}}}\n"
+        + "    - {streamingService: apple-music, trackId: apple, trackUrl: apple-url, apiData: null}\n"
+    )
+    get = MagicMock()
+    get.return_value.json.return_value = [
+        {"spotify_track_ids": [LABS_TRACK_ID, second_id]}
+    ]
+    monkeypatch.setattr(spotify_api.requests, "get", get)
+    assert spotify.run(specific_file=track, force=True)
+    first_result = track.read_text()
+    streaming = entries(load(track))[0]["streamingData"]
+    assert spotify.is_list(streaming)
+    assert len(streaming) == 3
+    assert spotify.is_mapping(streaming[0]) and streaming[0]["apiData"] is None
+    assert spotify.is_mapping(streaming[1]) and streaming[1]["trackId"] == "apple"
+    assert spotify.is_mapping(streaming[2]) and streaming[2]["trackId"] == second_id
+    assert spotify.run(specific_file=track, force=True)
+    assert track.read_text() == first_result
+    for mock in api:
+        mock.assert_not_called()
+
+
+def test_offline_recording_id_prints_labs_url_without_requests(
+    track: Path,
+    api: tuple[MagicMock, MagicMock],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    track.write_text(
+        CORE
+        + f"trackIdData: {{musicBrainzData: {{recordings: [{{id: {RECORDING_ID}}}]}}}}\n"
+    )
+    get = MagicMock()
+    monkeypatch.setattr(spotify_api.requests, "get", get)
+    assert spotify.run(specific_file=track, dry_run=True, offline=True)
+    assert capsys.readouterr().out.splitlines() == [spotify_api.labs_url(RECORDING_ID)]
+    get.assert_not_called()
+    for mock in api:
+        mock.assert_not_called()
+
+
+def test_listenbrainz_tries_next_recording_and_caches_results(
+    track: Path,
+    api: tuple[MagicMock, MagicMock],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    second_id = "fa7d93bb-6c8c-4c79-858f-e3f70ddf1783"
+    track.write_text(
+        CORE
+        + f"trackIdData: {{musicBrainzData: {{recordings: [{{id: {RECORDING_ID}}}, "
+        f"{{id: {second_id}, isrcs: [USABC9500002]}}]}}}}\n"
+    )
+    match: spotify_api.SpotifyTrack = {
+        "name": "",
+        "id": LABS_TRACK_ID,
+        "external_urls": {"spotify": f"https://open.spotify.com/track/{LABS_TRACK_ID}"},
+        "api_data": None,
+    }
+    lookup = MagicMock(side_effect=[[], [match]])
+    monkeypatch.setattr(spotify_api, "get_track_by_recording_id", lookup)
+    client = spotify_api.SpotifyClient("client", "secret", spotify_api.MIN_SLEEP)
+    assert client.lookup_recording(RECORDING_ID) == []
+    assert client.lookup_recording(RECORDING_ID) == []
+    assert client.lookup_recording(second_id) == [match]
+    assert client.lookup_recording(second_id) == [match]
+    assert lookup.call_count == 2
+    lookup.reset_mock(side_effect=True)
+    lookup.side_effect = [[], [match]]
+    assert spotify.run(specific_file=track)
+    assert lookup.call_args_list == [call(RECORDING_ID), call(second_id)]
+    assert spotify_entry(entries(load(track))[0])["isrc"] == "USABC9500002"
+    for mock in api:
+        mock.assert_not_called()
 
 
 @pytest.mark.parametrize("streaming_isrcs", [True, False])

@@ -3,10 +3,30 @@
 import logging
 from collections.abc import Mapping
 from pathlib import Path
+from uuid import UUID
 
 from mediascripts.acoustid.recording_yaml import is_list, is_mapping
 
 logger = logging.getLogger(__name__)
+
+
+def recording_ids(entry: Mapping[str, object]) -> list[str]:
+    music = entry.get("musicBrainzData")
+    if not is_mapping(music) or not is_list(recordings := music.get("recordings")):
+        return []
+    ids: list[str] = []
+    for recording in recordings:
+        if not is_mapping(recording) or not isinstance(
+            value := recording.get("id"), str
+        ):
+            continue
+        try:
+            recording_id = str(UUID(value.strip()))
+        except ValueError:
+            continue
+        if recording_id not in ids:
+            ids.append(recording_id)
+    return ids
 
 
 def identifier_entries(
@@ -143,7 +163,7 @@ def identifier_entries(
             )
     for _, isrcs in entries:
         isrcs.sort(key=lambda item: item[0], reverse=True)
-    return [entry for entry in entries if entry[1]]
+    return [entry for entry in entries if entry[1] or recording_ids(entry[0])]
 
 
 def has_spotify_data(entry: Mapping[str, object]) -> bool:
@@ -168,10 +188,12 @@ def has_spotify_data(entry: Mapping[str, object]) -> bool:
 def store_spotify_data(
     document: dict[str, object],
     entry: dict[str, object],
-    isrc: str,
+    isrc: str | None,
     track_id: str,
     track_url: str,
-    api_data: dict[str, object],
+    api_data: dict[str, object] | None,
+    *,
+    match_track_id: bool = False,
 ) -> bool:
     streaming_data_value = entry.get("streamingData")
     if streaming_data_value is None:
@@ -186,8 +208,14 @@ def store_spotify_data(
         for item in streaming_data
         if is_mapping(item) and item.get("streamingService") == "spotify"
     ]
-    if spotify_entries:
-        spotify_entry = spotify_entries[0]
+    spotify_entry = (
+        next(
+            (item for item in spotify_entries if item.get("trackId") == track_id), None
+        )
+        if match_track_id
+        else (spotify_entries[0] if spotify_entries else None)
+    )
+    if spotify_entry is not None:
         changed = (
             spotify_entry.get("trackId") != track_id
             or spotify_entry.get("trackUrl") != track_url
@@ -196,7 +224,7 @@ def store_spotify_data(
         spotify_entry["trackId"] = track_id
         spotify_entry["trackUrl"] = track_url
         spotify_entry["apiData"] = api_data
-        if not spotify_entry.get("isrc"):
+        if not spotify_entry.get("isrc") and isrc is not None:
             spotify_entry["isrc"] = isrc
             changed = True
     else:

@@ -14,10 +14,10 @@
 ### A component of the `moongas` ecosystem of media library tools
 
 - [moongas-collection-demo](https://github.com/moongas-org/moongas-collection-demo) [![CI](https://github.com/moongas-org/moongas-collection-demo/actions/workflows/ci.yml/badge.svg)](https://github.com/moongas-org/moongas-collection-demo/actions/workflows/ci.yml) - Example Moongas media collection (metadata only)
-- [moongas-mediatunes-web-vue](https://github.com/moongas-org/moongas-mediatunes-web-vue) [![CI](https://github.com/moongas-org/moongas-mediatunes-web-vue/actions/workflows/ci.yml/badge.svg)](https://github.com/moongas-org/moongas-mediatunes-web-vue/actions/workflows/ci.yml) - A Deno-tooled TypeScript/Vue SPA for Moongas hybrid media collections, pairing with the separate moongas-mediatunes-svc-python-blacksheep backend to seemlessly blend offline and streaming playback
+- [moongas-mediatunes-web-vue](https://github.com/moongas-org/moongas-mediatunes-web-vue) [![CI](https://github.com/moongas-org/moongas-mediatunes-web-vue/actions/workflows/ci.yml/badge.svg)](https://github.com/moongas-org/moongas-mediatunes-web-vue/actions/workflows/ci.yml) - A Deno-tooled TypeScript/Vue SPA for Moongas hybrid media collections, pairing with the separate moongas-mediatunes-svc-python-blacksheep backend to seamlessly blend offline and streaming playback
 - [moongas-mediatunes-svc-python-blacksheep](https://github.com/moongas-org/moongas-mediatunes-svc-python-blacksheep) [![CI](https://github.com/moongas-org/moongas-mediatunes-svc-python-blacksheep/actions/workflows/ci.yml/badge.svg)](https://github.com/moongas-org/moongas-mediatunes-svc-python-blacksheep/actions/workflows/ci.yml) - Python+BlackSheep implementation of API service for Moongas hybrid media collections—backend for Moongas mediatunes web application (moongas-mediatunes-web-vue)
 - [moongas-mediatunes-svc-java-javalin](https://github.com/moongas-org/moongas-mediatunes-svc-java-javalin) [![CI](https://github.com/moongas-org/moongas-mediatunes-svc-python-blacksheep/actions/workflows/ci.yml/badge.svg)](https://github.com/moongas-org/moongas-mediatunes-svc-java-javalin/actions/workflows/ci.yml) - Java+Javalin implementation of API service for Moongas hybrid media collections—backend for Moongas mediatunes web application (moongas-mediatunes-web-vue)
-- [moongas-mediascan-go](https://github.com/moongas-org/moongas-mediascan-go) [![CI](https://github.com/moongas-org/moongas-mediascan-go/actions/workflows/ci.yml/badge.svg)](https://github.com/moongas-org/moongas-mediascan-go/actions/workflows/ci.yml) - Golang module to scan media collections and Moongas Yaml metatadata, outputs Moongas database
+- [moongas-mediascan-go](https://github.com/moongas-org/moongas-mediascan-go) [![CI](https://github.com/moongas-org/moongas-mediascan-go/actions/workflows/ci.yml/badge.svg)](https://github.com/moongas-org/moongas-mediascan-go/actions/workflows/ci.yml) - Golang module to scan media collections and Moongas Yaml metadata, outputs Moongas database
 - [moongas-mediascan-python](https://github.com/moongas-org/moongas-mediascan-python) [![CI](https://github.com/moongas-org/moongas-mediascan-python/actions/workflows/ci.yml/badge.svg)](https://github.com/moongas-org/moongas-mediascan-python/actions/workflows/ci.yml) - Python library with data classes for loading Moongas mediascan databases and Yaml metadata files
 - [moongas-mediascripts-python](https://github.com/moongas-org/moongas-mediascripts-python) [![CI](https://github.com/moongas-org/moongas-mediascripts-python/actions/workflows/ci.yml/badge.svg)](https://github.com/moongas-org/moongas-mediascripts-python/actions/workflows/ci.yml) - Python scripts for working with Moongas media collections.
 - [moongas-mediatest-python-pytest](https://github.com/moongas-org/moongas-mediatest-python-pytest) [![CI](https://github.com/moongas-org/moongas-mediatest-python-pytest/actions/workflows/ci.yml/badge.svg)](https://github.com/moongas-org/moongas-mediatest-python-pytest/actions/workflows/ci.yml) - Python tool for enforcing media collection rules (implemented with `pytest`)
@@ -408,7 +408,9 @@ status without saving the failed track.
 
 The Spotify package separates API requests, rate limiting, and caching into
 `client.py`, track identifier validation and YAML updates into `track_yaml.py`,
-and command-line orchestration into `spotify.py`.
+and command-line orchestration into `spotify.py`. See the
+[Spotify README](src/mediascripts/spotify/README.md) for the full lookup and
+write behavior.
 
 Set `SPOTIFY_API_CLIENT_ID` and `SPOTIFY_API_CLIENT_SECRET` to your Spotify
 Developer application credentials, then run:
@@ -429,6 +431,29 @@ symlinks and exclude collection metadata files. Discovered track files are
 collected and processed in random order rather than traversal order. The count
 limits eligible track files, not individual ISRC requests.
 
+Before searching Spotify by ISRC, valid recording IDs in
+`trackIdData.musicBrainzData.recordings` are looked up using ListenBrainz Labs
+`spotify-id-from-mbid`. Every distinct mapped Spotify ID is stored as a separate
+streaming entry for the first recording with a mapping, without a Spotify API
+request, including when no ISRC is available. Its `apiData` is null, and the
+recording's first nonempty ISRC is used when available. Empty, invalid, or failed
+mappings fall back to Spotify searches. Mapping results and failures are cached
+per recording ID for the run.
+
+When no ListenBrainz mapping and no ISRC are available, Spotify is searched
+using nonempty string values from `trackData.title` and `trackData.artist`.
+Spotify searches proceed in tiers: quoted title, primary artist, and album when
+available; quoted title and primary artist; then unquoted title and primary
+artist. Each requests up to 10 tracks, and the first result from the first
+nonempty tier is stored with its Spotify response in `apiData` and a null
+`isrc`. Results are not otherwise verified against the source tags. Metadata
+search is not attempted when ISRCs are available, even if their searches return
+no match. Searches may return incorrect matches; use `--dry-run` to review them.
+Search text is Unicode-normalized, whitespace is collapsed, explicit trailing
+remaster labels are removed from title and album queries, and trailing featured
+artist credits are omitted from the artist query. Source tags are unchanged.
+This can select a different release or master.
+
 ISRCs are collected from `trackIdData.streamingData[]` and
 `trackIdData.musicBrainzData.recordings[].isrcs`, deduplicated, and
 searched in reverse alphabetical order (`US...` before `AUS...`). Search values
@@ -447,19 +472,21 @@ fields cannot be changed through automatic recovery.
 Entries with a complete Spotify streaming record are skipped unless `--force`
 is used. Incomplete records are filled when existing values agree with the
 result; conflicting values are logged and left unchanged unless forced.
+Forced ListenBrainz lookups update matching Spotify IDs and add new IDs without
+removing other existing streaming entries.
 No-match results never erase existing fields. Successful searches, including
-empty results, are cached per ISRC for the run, and failed ISRCs are not
-retried again after exhausting their attempts.
+empty results, are cached per ISRC or metadata query for the run, and failed
+queries are not retried again after exhausting their attempts.
 
 Requests have a 30-second timeout and are spaced at least `--sleep` seconds
 apart (default and minimum: 1.01). This is a conservative interval, not a
 guarantee against Spotify's application-dependent rate limits. HTTP 429
 `Retry-After` delays are honored. HTTP 503 adds 0.5 seconds of temporary extra
 sleep; successful searches reduce it by 0.1 seconds. Expired-token HTTP 401
-responses trigger reauthentication. Network errors, invalid responses, and
-retryable HTTP errors get up to five attempts per ISRC; other 4xx responses
-are not retried. Failures are logged and produce a nonzero exit status while
-other entries and files continue processing.
+responses trigger reauthentication. Spotify network errors, invalid responses,
+and retryable HTTP errors get up to five attempts per ISRC or metadata query;
+other 4xx responses are not retried. Exhausted Spotify lookups and invalid files
+are logged and produce a nonzero exit status while other files continue processing.
 
 Requests, statuses, and pretty-printed search responses are logged with bearer
 tokens redacted; authentication bodies and credentials are never logged.
@@ -467,7 +494,8 @@ Changed files are saved atomically with an original-content `.bak` backup and
 a shell-quoted `meld` command. Dry runs still query Spotify but retain proposals
 under `/tmp/spotify-proposal-*`, print `meld` commands, and leave sources and
 backups untouched; remove proposals when finished. Offline dry runs print
-candidate search URLs without authentication, requests, sleeping, or writes.
+candidate ListenBrainz, Spotify ISRC, and, when applicable, Spotify metadata
+search tier URLs without authentication, requests, sleeping, or writes.
 `--overwrite` rewrites unchanged successful matches only; it does not bypass
 the populated-entry skip, so combine it with `--force` when needed.
 
