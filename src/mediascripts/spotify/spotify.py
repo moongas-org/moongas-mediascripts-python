@@ -151,16 +151,10 @@ def run(
             assert is_mapping(track_data)
             metadata_queries = metadata_search_queries(track_data)
             if not entries and metadata_queries:
-                entries = [
-                    (
-                        (
-                            document["trackIdData"]
-                            if is_mapping(document.get("trackIdData"))
-                            else {}
-                        ),
-                        [],
-                    )
-                ]
+                existing_entry = document.get("trackIdData")
+                entries.append(
+                    (existing_entry if is_mapping(existing_entry) else {}, [])
+                )
             if not force:
                 pending = [
                     (entry, isrcs)
