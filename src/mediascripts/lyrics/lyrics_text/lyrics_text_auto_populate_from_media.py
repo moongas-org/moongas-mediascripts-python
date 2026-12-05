@@ -1,6 +1,6 @@
 """Transcribe local media into missing sibling UTF-8 lyrics text files.
 
-Run lyrics-text-auto-populate-from-mediafile with:
+Run lyrics-text-auto-populate-from-media with:
 
 - --file to process one media file or track YAML with sibling media.
 - --dir to process an album directory, without recursion.

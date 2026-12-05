@@ -7,7 +7,7 @@ import pytest
 import requests
 
 from mediascripts.lyrics.lyrics_text import lyrics_text_auto_populate as combined
-from mediascripts.lyrics.lyrics_text import lyrics_text_auto_populate_from_mediafile as transcription
+from mediascripts.lyrics.lyrics_text import lyrics_text_auto_populate_from_media as transcription
 from mediascripts.lyrics.lyrics_text import lyrics_text_common as common
 
 

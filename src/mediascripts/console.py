@@ -71,8 +71,8 @@ list_trackstreaming = ConsoleScript("mediascripts.mediascan_db.list_trackstreami
 lyrics_text_auto_populate = ConsoleScript(
     "mediascripts.lyrics.lyrics_text.lyrics_text_auto_populate"
 )
-lyrics_text_auto_populate_from_mediafile = ConsoleScript(
-    "mediascripts.lyrics.lyrics_text.lyrics_text_auto_populate_from_mediafile"
+lyrics_text_auto_populate_from_media = ConsoleScript(
+    "mediascripts.lyrics.lyrics_text.lyrics_text_auto_populate_from_media"
 )
 lyrics_text_auto_populate_from_lrclib = ConsoleScript(
     "mediascripts.lyrics.lyrics_text.lyrics_text_auto_populate_from_lrclib"
