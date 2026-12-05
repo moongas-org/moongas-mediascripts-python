@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from mediascripts.lyrics.lyrics_text import lyrics_text_auto_populate as combined
-from mediascripts.lyrics.lyrics_text import lyrics_text_auto_populate_from_file as transcription
+from mediascripts.lyrics.lyrics_text import lyrics_text_auto_populate_from_mediafile as transcription
 from mediascripts.lyrics.lyrics_text import lyrics_text_auto_populate_from_lrclib as lrclib
 
 

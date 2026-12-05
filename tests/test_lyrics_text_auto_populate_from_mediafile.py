@@ -10,7 +10,7 @@ import pytest
 
 from mediascripts.common import files
 from mediascripts.lyrics import lyrics_common
-from mediascripts.lyrics.lyrics_text import lyrics_text_auto_populate_from_file as text
+from mediascripts.lyrics.lyrics_text import lyrics_text_auto_populate_from_mediafile as text
 from mediascripts.lyrics.lyrics_text import lyrics_text_common
 
 
@@ -61,7 +61,7 @@ def test_file_argument_transcribes_media_or_yaml(
     target.touch()
     model = Model()
     loads = install_model(monkeypatch, model)
-    monkeypatch.setattr(sys, "argv", ["lyrics-text-auto-populate-from-file", "--file", str(target)])
+    monkeypatch.setattr(sys, "argv", ["lyrics-text-auto-populate-from-mediafile", "--file", str(target)])
     assert text.main() == 0
     assert model.calls == [(str(track), "en")]
     assert loads == [("small", "auto", "int8")]
@@ -217,7 +217,7 @@ def test_listing_does_not_import_or_shuffle_and_is_sorted(
 
     monkeypatch.setattr(lyrics_text_common, "import_module", unexpected)
     monkeypatch.setattr(files.random, "shuffle", unexpected)
-    monkeypatch.setattr(sys, "argv", ["lyrics-text-auto-populate-from-file", "--dir", str(tmp_path), option])
+    monkeypatch.setattr(sys, "argv", ["lyrics-text-auto-populate-from-mediafile", "--dir", str(tmp_path), option])
     with caplog.at_level(logging.INFO):
         assert text.main() == 0
     assert [r.getMessage() for r in caplog.records if r.getMessage().startswith("Missing:")] == [
@@ -362,7 +362,7 @@ def test_cli_model_options(
     model = Model()
     loads = install_model(monkeypatch, model)
     monkeypatch.setattr(sys, "argv", [
-        "lyrics-text-auto-populate-from-file", "--file", str(track),
+        "lyrics-text-auto-populate-from-mediafile", "--file", str(track),
         "--model", "medium", "--language", "fr", *options,
     ])
     assert text.main() == 0
@@ -371,7 +371,7 @@ def test_cli_model_options(
 
 
 def test_cli_rejects_conflicting_targets(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(sys, "argv", ["lyrics-text-auto-populate-from-file", "--file", "track.mp3", "--dir", "."])
+    monkeypatch.setattr(sys, "argv", ["lyrics-text-auto-populate-from-mediafile", "--file", "track.mp3", "--dir", "."])
     with pytest.raises(SystemExit) as exc:
         text.main()
     assert exc.value.code == 2
@@ -381,7 +381,7 @@ def test_console_script_is_registered() -> None:
     from mediascripts import console
 
     config = tomllib.loads((Path(__file__).parents[1] / "pyproject.toml").read_text())
-    assert config["project"]["scripts"]["lyrics-text-auto-populate-from-file"] == (
-        "mediascripts.console:lyrics_text_auto_populate_from_file"
+    assert config["project"]["scripts"]["lyrics-text-auto-populate-from-mediafile"] == (
+        "mediascripts.console:lyrics_text_auto_populate_from_mediafile"
     )
-    assert console.lyrics_text_auto_populate_from_file.module == text.__name__
+    assert console.lyrics_text_auto_populate_from_mediafile.module == text.__name__

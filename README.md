@@ -234,13 +234,13 @@ The local-transcription-only command is also available:
 
 ```bash
 uv sync --extra lyrics
-lyrics-text-auto-populate-from-file                         # collection album tracks
-lyrics-text-auto-populate-from-file --file "/path/to/01 - Track.mp3"
-lyrics-text-auto-populate-from-file --file "/path/to/01 - Track.yml"
-lyrics-text-auto-populate-from-file --dir "/path/to/album"   # non-recursive
-lyrics-text-auto-populate-from-file --transcribe=false      # sorted listing only
-lyrics-text-auto-populate-from-file --cpu --model medium --language en
-python -m mediascripts.lyrics.lyrics_text.lyrics_text_auto_populate_from_file --help
+lyrics-text-auto-populate-from-mediafile                         # collection album tracks
+lyrics-text-auto-populate-from-mediafile --file "/path/to/01 - Track.mp3"
+lyrics-text-auto-populate-from-mediafile --file "/path/to/01 - Track.yml"
+lyrics-text-auto-populate-from-mediafile --dir "/path/to/album"   # non-recursive
+lyrics-text-auto-populate-from-mediafile --transcribe=false      # sorted listing only
+lyrics-text-auto-populate-from-mediafile --cpu --model medium --language en
+python -m mediascripts.lyrics.lyrics_text.lyrics_text_auto_populate_from_mediafile --help
 ```
 
 The model loads once per batch (`small` by default) with int8 quantization;
@@ -655,7 +655,7 @@ dev:
 lyrics:
   lyrics-lrc-auto-populate
   lyrics-text-auto-populate
-  lyrics-text-auto-populate-from-file
+  lyrics-text-auto-populate-from-mediafile
 mediascan_db:
   list-albums
   list-artists

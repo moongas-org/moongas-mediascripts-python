@@ -20,7 +20,7 @@ from mediascripts.lyrics.lyrics_common import (
     resolve_track_file,
 )
 from mediascripts.lyrics.lyrics_text import (
-    lyrics_text_auto_populate_from_file as media_transcription,
+    lyrics_text_auto_populate_from_mediafile as media_transcription,
 )
 from mediascripts.lyrics.lyrics_text import (
     lyrics_text_auto_populate_from_lrclib as lrclib,
