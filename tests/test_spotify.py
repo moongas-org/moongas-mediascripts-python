@@ -275,7 +275,7 @@ def test_spotify_uses_recordings_saved_by_acoustid(
     track.write_text(
         CORE + "mediaFileData: [{fpcalcData: {duration: 123, fingerprint: example}}]\n"
     )
-    response = {
+    response: dict[str, object] = {
         "status": "ok",
         "results": [
             {
