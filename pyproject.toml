@@ -41,7 +41,7 @@ classifiers = [
 ]
 
 dependencies = [
-  "mediascan >= 1.2.7",
+  "mediascan >= 1.2.9",
   "mediatest >= 1.2.7",
   "mutagen>=1.47.0",
   "pillow>=10.0.0",

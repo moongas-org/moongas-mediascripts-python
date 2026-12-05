@@ -97,7 +97,7 @@ def test_cli_displays_error_level_and_respects_existing_logging(
     result = subprocess.run(
         [
             sys.executable, "-c",
-            f"{logging_setup} from mediascripts.console import convert_covers; convert_covers()",
+            f"{logging_setup}from mediascripts.console import convert_covers; convert_covers()",
             "--src-paths", str(tmp_path), "--skip-archive",
         ],
         env=env,

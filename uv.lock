@@ -1951,8 +1951,8 @@ wheels = [
 
 [[package]]
 name = "mediascan"
-version = "1.2.8"
-source = { git = "https://github.com/moongas-org/moongas-mediascan-python?branch=main#a3e00fbb44d164489eab2f96c93de3b377e88fdb" }
+version = "1.2.9"
+source = { git = "https://github.com/moongas-org/moongas-mediascan-python?branch=main#10f16474b8bb7a3fbddaca11b8f02b3a42b83c93" }
 dependencies = [
     { name = "dataclass-wizard", extra = ["yaml"] },
     { name = "pandas" },
