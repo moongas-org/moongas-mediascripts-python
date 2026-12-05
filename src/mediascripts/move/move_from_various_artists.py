@@ -59,8 +59,8 @@ def validate_retry_options(
 ) -> None:
     if type(max_attempts) is not int or max_attempts < 1:
         raise ValueError("max_attempts must be an integer >= 1")
-    if not math.isfinite(retry_delay) or retry_delay < 0:
-        raise ValueError("retry_delay must be a finite number >= 0")
+    if not math.isfinite(retry_delay) or retry_delay <= 0:
+        raise ValueError("retry_delay must be a finite number > 0")
     if not math.isfinite(max_retry_delay) or max_retry_delay < retry_delay:
         raise ValueError("max_retry_delay must be finite and >= retry_delay")
 
