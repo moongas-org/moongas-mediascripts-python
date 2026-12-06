@@ -227,7 +227,7 @@ def test_track_selection_presents_album_before_joint_credit_single(
         {"name": "Fueled by 808"},
     ]
     client, network = install_lookup(monkeypatch, release, kind="track")
-    candidates = {
+    candidates: dict[str, object] = {
         "recordings": [
             {
                 "id": OTHER_ID,
@@ -305,7 +305,7 @@ def test_rejected_title_track_request_recovers_full_album(
     client = model_client(*responses)
     monkeypatch.setattr(populate, "get_client", lambda: cast(OpenAI, client))
 
-    recording_result = {
+    recording_result: dict[str, object] = {
         "recordings": [
             {
                 "id": RECORDING_ID,
@@ -327,7 +327,7 @@ def test_rejected_title_track_request_recovers_full_album(
             }
         ]
     }
-    album_result = {
+    album_result: dict[str, object] = {
         "releases": [
             {
                 "id": RELEASE_ID,
@@ -401,7 +401,7 @@ def test_null_recording_releases_use_associated_album_hint(
         "resolve_title_track_album",
         MagicMock(return_value=(release, "Pop")),
     )
-    recording_result = {
+    recording_result: dict[str, object] = {
         "recordings": [
             {
                 "id": RECORDING_ID,
@@ -454,7 +454,7 @@ def test_lyric_style_request_uses_associated_album_and_loose_track_title(
 
     client = model_client(
         "kind: track\nartist: Ne-Yo\ntitle: So Sick",
-        "option: 1\ngenre: R&B",
+        "error: No matching recording found.\n",
     )
     monkeypatch.setattr(populate, "get_client", lambda: cast(OpenAI, client))
     monkeypatch.setattr(
@@ -467,7 +467,7 @@ def test_lyric_style_request_uses_associated_album_and_loose_track_title(
         "resolve_title_track_album",
         MagicMock(return_value=(release, "R&B")),
     )
-    loose_recording = {
+    loose_recording: dict[str, object] = {
         "recordings": [
             {
                 "id": RECORDING_ID,
@@ -502,8 +502,11 @@ def test_lyric_style_request_uses_associated_album_and_loose_track_title(
 
     assert populate.main_loop(source, tmp_path / "Music")
     files = list((tmp_path / "Music").rglob("*.yml"))
-    assert len(files) == 1
-    assert _track_data(files[0].read_text())["title"] == "So Sick"
+    assert len(files) == 2
+    so_sick = next(
+        path for path in files if _track_data(path.read_text())["title"] == "So Sick"
+    )
+    assert _track_data(so_sick.read_text())["albumartist"] == "Ne-Yo"
     assert source.read_text() == ""
 
 
@@ -522,7 +525,7 @@ def test_title_track_album_fallback_requires_track_in_album(
     release["release-group"] = {"primary-type": "Album", "secondary-types": []}
     media = cast(list[dict[str, object]], release["media"])
     cast(list[dict[str, object]], media[0]["tracks"])[0]["title"] = "Not The Song"
-    candidate = {
+    candidate: dict[str, object] = {
         "id": RELEASE_ID,
         "title": "Good Time Boy",
         "date": "2026-06-26",
@@ -544,58 +547,64 @@ def test_title_track_album_fallback_requires_track_in_album(
 
 
 def test_original_lp_is_selected_over_single_and_rerelease() -> None:
-    options = [
+    release_groups: list[tuple[str, dict[str, object]]] = [
+        ("1980", {"primary-type": "Single", "first-release-date": "1980"}),
+        (
+            "2010-05-01",
+            {
+                "primary-type": "Album",
+                "first-release-date": "1995",
+                "secondary-types": [],
+            },
+        ),
+        (
+            "2005",
+            {
+                "primary-type": "Album",
+                "first-release-date": "2005",
+                "secondary-types": [],
+            },
+        ),
+        (
+            "1995-03-04",
+            {
+                "primary-type": "Album",
+                "first-release-date": "1995",
+                "secondary-types": [],
+            },
+        ),
+    ]
+    options: list[dict[str, object]] = [
         {
             "option": number,
             "release": {"date": date, "release-group": group},
         }
-        for number, (date, group) in enumerate(
-            [
-                ("1980", {"primary-type": "Single", "first-release-date": "1980"}),
-                (
-                    "2010-05-01",
-                    {
-                        "primary-type": "Album",
-                        "first-release-date": "1995",
-                        "secondary-types": [],
-                    },
-                ),
-                (
-                    "2005",
-                    {
-                        "primary-type": "Album",
-                        "first-release-date": "2005",
-                        "secondary-types": [],
-                    },
-                ),
-                (
-                    "1995-03-04",
-                    {
-                        "primary-type": "Album",
-                        "first-release-date": "1995",
-                        "secondary-types": [],
-                    },
-                ),
-            ],
-            1,
-        )
+        for number, (date, group) in enumerate(release_groups, 1)
     ]
-    identifiers = [(None, str(number)) for number in range(1, len(options) + 1)]
+    identifiers: list[tuple[str | None, str]] = [
+        (None, str(number)) for number in range(1, len(options) + 1)
+    ]
 
     selected, selected_ids = populate.prefer_original_album_options(
         options, identifiers
     )
 
-    assert [option["release"]["date"] for option in selected] == ["1995-03-04"]
+    selected_dates: list[object] = []
+    for option in selected:
+        release_value = option["release"]
+        if isinstance(release_value, dict):
+            release_mapping = cast(dict[str, object], release_value)
+            selected_dates.append(release_mapping["date"])
+    assert selected_dates == ["1995-03-04"]
     assert selected_ids == [(None, "4")]
 
 
 def test_single_is_fallback_when_no_full_album_release_exists() -> None:
-    options = [
+    options: list[dict[str, object]] = [
         {"option": 1, "release": {"release-group": {"primary-type": "Single"}}},
         {"option": 2, "release": {"release-group": {"primary-type": "EP"}}},
     ]
-    identifiers = [(None, "single"), (None, "ep")]
+    identifiers: list[tuple[str | None, str]] = [(None, "single"), (None, "ep")]
 
     selected, selected_ids = populate.prefer_original_album_options(
         options, identifiers
