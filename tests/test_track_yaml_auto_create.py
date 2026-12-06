@@ -210,6 +210,129 @@ def test_track_request_only_writes_selected_recording(
     assert [path.name for path in destination.rglob("*.yml")] == ["01 - First.yml"]
 
 
+def test_track_selection_presents_album_before_joint_credit_single(
+    tmp_path: Path,
+    release: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = tmp_path / "todo.txt"
+    source.write_text("Prof - Good Time Boy\n")
+    release["title"] = "Good Time Boy"
+    release["artist-credit"] = [{"name": "Prof"}]
+    media = cast(list[dict[str, object]], release["media"])
+    tracks = cast(list[dict[str, object]], media[0]["tracks"])
+    tracks[0]["title"] = "Good Time Boy"
+    tracks[0]["artist-credit"] = [
+        {"name": "Prof", "joinphrase": ", "},
+        {"name": "Fueled by 808"},
+    ]
+    client, network = install_lookup(monkeypatch, release, kind="track")
+    candidates = {
+        "recordings": [
+            {
+                "id": OTHER_ID,
+                "title": "Good Time Boy",
+                "releases": [
+                    {
+                        "id": OTHER_ID,
+                        "title": "Good Time Boy",
+                        "artist-credit": tracks[0]["artist-credit"],
+                        "release-group": {"primary-type": "Single"},
+                    }
+                ],
+            },
+            {
+                "id": RECORDING_ID,
+                "title": "Good Time Boy",
+                "releases": [
+                    {
+                        "id": RELEASE_ID,
+                        "title": "Good Time Boy",
+                        "artist-credit": [{"name": "Prof"}],
+                        "release-group": {"primary-type": "Album"},
+                    }
+                ],
+            },
+        ]
+    }
+    network.side_effect = [
+        BytesIO(json.dumps(candidates).encode()),
+        BytesIO(json.dumps(release).encode()),
+    ]
+
+    assert populate.main_loop(source, tmp_path / "Music")
+    path = tmp_path / "Music/Prof/Good Time Boy [1995]/01 - Good Time Boy.yml"
+    data = _track_data(path.read_text())
+    assert data["albumartist"] == "Prof"
+    assert data["artist"] == "Prof, Fueled by 808"
+    prompt = client.chat.completions.create.call_args_list[1].kwargs["messages"]
+    assert "prefer the earliest" in prompt[0]["content"]
+    assert '"primary-type": "Album"' in prompt[1]["content"]
+    assert '"primary-type": "Single"' not in prompt[1]["content"]
+
+
+def test_original_lp_is_selected_over_single_and_rerelease() -> None:
+    options = [
+        {
+            "option": number,
+            "release": {"date": date, "release-group": group},
+        }
+        for number, (date, group) in enumerate(
+            [
+                ("1980", {"primary-type": "Single", "first-release-date": "1980"}),
+                (
+                    "2010-05-01",
+                    {
+                        "primary-type": "Album",
+                        "first-release-date": "1995",
+                        "secondary-types": [],
+                    },
+                ),
+                (
+                    "2005",
+                    {
+                        "primary-type": "Album",
+                        "first-release-date": "2005",
+                        "secondary-types": [],
+                    },
+                ),
+                (
+                    "1995-03-04",
+                    {
+                        "primary-type": "Album",
+                        "first-release-date": "1995",
+                        "secondary-types": [],
+                    },
+                ),
+            ],
+            1,
+        )
+    ]
+    identifiers = [(None, str(number)) for number in range(1, len(options) + 1)]
+
+    selected, selected_ids = populate.prefer_original_album_options(
+        options, identifiers
+    )
+
+    assert [option["release"]["date"] for option in selected] == ["1995-03-04"]
+    assert selected_ids == [(None, "4")]
+
+
+def test_single_is_fallback_when_no_full_album_release_exists() -> None:
+    options = [
+        {"option": 1, "release": {"release-group": {"primary-type": "Single"}}},
+        {"option": 2, "release": {"release-group": {"primary-type": "EP"}}},
+    ]
+    identifiers = [(None, "single"), (None, "ep")]
+
+    selected, selected_ids = populate.prefer_original_album_options(
+        options, identifiers
+    )
+
+    assert selected == options
+    assert selected_ids == identifiers
+
+
 def test_interactive_album_confirms_each_track_and_retains_skipped_request(
     tmp_path: Path,
     release: dict[str, object],
@@ -261,6 +384,35 @@ def test_interactive_skip_lookup_retains_request_without_provider_calls(
     assert "Request lookup: Artist - Track" in output
     assert "Please press ENTER or enter S." in output
     assert "processed=1 remaining=0 lookup_skipped=1" in output
+
+
+@pytest.mark.parametrize("interactive", [False, True])
+def test_request_line_sleep_is_disabled_only_when_interactive(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    interactive: bool,
+) -> None:
+    source = tmp_path / "todo.txt"
+    source.write_text("First request\nSecond request\n")
+    monkeypatch.setattr(populate, "get_client", lambda: cast(OpenAI, MagicMock()))
+    monkeypatch.setattr(
+        populate, "resolve_request", MagicMock(side_effect=ValueError("failed"))
+    )
+    monkeypatch.setattr("builtins.input", MagicMock(return_value=""))
+    sleep = MagicMock()
+    monkeypatch.setattr(populate.time, "sleep", sleep)
+    caplog.set_level(logging.INFO)
+
+    assert not populate.main_loop(
+        source, tmp_path / "Music", sleep_between_files=5, interactive=interactive
+    )
+    if interactive:
+        sleep.assert_not_called()
+        assert "Waiting 5 second(s) before next input line" not in caplog.text
+    else:
+        sleep.assert_called_once_with(5)
+        assert "Waiting 5 second(s) before next input line" in caplog.text
 
 
 def test_interactive_skip_lookup_then_confirm_lookup_and_creation(

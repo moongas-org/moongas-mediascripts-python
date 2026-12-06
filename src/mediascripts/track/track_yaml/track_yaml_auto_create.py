@@ -106,7 +106,17 @@ The requested artist may be the release or compilation artist rather than the
 recording artist. Accept a different recording artist only when the supplied
 release or recording details convincingly connect it to the request.
 Respect version, edition and year in the original request.
+For a track request without a specified single, prefer the matching original
+album release over a single when the album recording matches the request. The
+release artist identifies the album artist; a collaborator credited only on a
+single or track is not necessarily an album artist. Do not equate distinct
+recordings when their versions or other details indicate a mismatch.
 Prefer an original official release when unspecified.
+For a track request, prefer a full Album release group over a Single. Only
+select a Single when none of the supplied recordings has a full Album release
+containing that recording. Among full Album releases, prefer the earliest
+release-group first-release date and the earliest release date for that group;
+avoid later reissues when an original release is supplied.
 For an album, choose a complete release, not a recording or release group.
 If no convincing match exists, return ONLY error: <reason>. If genre is unknown, omit it.
 """
@@ -450,6 +460,63 @@ def selection_options(
     return options, identifiers
 
 
+def full_album_release(option: Mapping[str, object]) -> bool:
+    release = option.get("release")
+    group = release.get("release-group") if is_mapping(release) else None
+    if not is_mapping(group) or group.get("primary-type") != "Album":
+        return False
+    secondary_types = group.get("secondary-types", [])
+    return not (
+        is_list(secondary_types)
+        and any(
+            isinstance(value, str) and value in {"EP", "Single"}
+            for value in secondary_types
+        )
+    )
+
+
+def release_date_key(value: object) -> tuple[int, str]:
+    if isinstance(value, str) and re.fullmatch(
+        r"[1-9]\d{3}(?:-\d{2}(?:-\d{2})?)?", value
+    ):
+        return 0, value
+    return 1, "9999"
+
+
+def prefer_original_album_options(
+    options: list[dict[str, object]],
+    identifiers: list[tuple[str | None, str]],
+) -> tuple[list[dict[str, object]], list[tuple[str | None, str]]]:
+    album_indexes = [
+        index for index, option in enumerate(options) if full_album_release(option)
+    ]
+    if not album_indexes:
+        return options, identifiers
+
+    def origin_key(index: int) -> tuple[tuple[int, str], tuple[int, str]]:
+        release = options[index]["release"]
+        if not is_mapping(release):
+            return (1, "9999"), (1, "9999")
+        group = release.get("release-group")
+        first_date = group.get("first-release-date") if is_mapping(group) else None
+        release_date = release.get("date")
+        if release_date_key(first_date)[0] != 0:
+            first_date = release_date
+        return (
+            release_date_key(first_date),
+            release_date_key(release_date),
+        )
+
+    oldest_key = min(origin_key(index) for index in album_indexes)
+    preferred_indexes = [
+        index for index in album_indexes if origin_key(index) == oldest_key
+    ]
+    return (
+        [options[index] for index in preferred_indexes],
+        [identifiers[index] for index in preferred_indexes],
+    )
+
+
 def select_catalogue_option(
     client: OpenAI,
     prompt: str,
@@ -631,6 +698,10 @@ def resolve_request(
         " and recording" if kind == "track" else "",
     )
     options, identifiers = selection_options(candidates, kind)
+    if kind == "track":
+        options, identifiers = prefer_original_album_options(options, identifiers)
+        for number, option in enumerate(options, 1):
+            option["option"] = number
     recording_id, release_id, genre = select_catalogue_option(
         client,
         f"Original request: {text}\nURL metadata: {metadata}\nInterpreted request:\n{json.dumps(intent)}\n"
@@ -2037,7 +2108,7 @@ def main_loop(
                 progress.processed += 1
                 progress.display()
                 continue
-        if processed > 1:
+        if processed > 1 and not interactive:
             logger.info(
                 "Waiting %d second(s) before next input line", sleep_between_files
             )

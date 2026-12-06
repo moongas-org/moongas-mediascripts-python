@@ -1151,6 +1151,8 @@ or `--force` update and asks for confirmation again. A request with any skipped
 tracks remains in the input file; already approved tracks are retained. The
 option also applies in directory mode. With `--dry-run`, lookup confirmation
 still applies, but previews do not require creation confirmation.
+Interactive request-file mode skips the `--sleep` delay between input lines;
+directory-mode album delays and provider rate limits still apply.
 If no valid genre can be inferred, interactive mode offers manual entry or
 skipping. Entries are matched loosely against the valid genre list; confirm the
 suggestion with Enter or press `B` to try another entry. Skipped requests remain
