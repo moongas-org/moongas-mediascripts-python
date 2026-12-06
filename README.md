@@ -1151,6 +1151,10 @@ or `--force` update and asks for confirmation again. A request with any skipped
 tracks remains in the input file; already approved tracks are retained. The
 option also applies in directory mode. With `--dry-run`, lookup confirmation
 still applies, but previews do not require creation confirmation.
+If no valid genre can be inferred, interactive mode offers manual entry or
+skipping. Entries are matched loosely against the valid genre list; confirm the
+suggestion with Enter or press `B` to try another entry. Skipped requests remain
+in the input file.
 
 Progress is displayed throughout the run: track counts show creations, skips,
 updates and previews, while failures, processed items and remaining items count

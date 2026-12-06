@@ -531,6 +531,144 @@ def test_missing_or_invalid_genre_without_neighbors_keeps_request(
     assert "No valid genre" in caplog.text
 
 
+def test_interactive_manual_genre_matching(
+    tmp_path: Path,
+    release: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = tmp_path / "todo.txt"
+    source.write_text("Artist - First\n")
+    install_lookup(monkeypatch, release, kind="track", selection="option: 1\n")
+    monkeypatch.setattr(
+        "builtins.input", MagicMock(side_effect=["", "", "rock fra", "", ""])
+    )
+
+    assert populate.main_loop(source, tmp_path / "Music", interactive=True)
+    path = tmp_path / "Music/Artist/Album [1995]/01 - First.yml"
+    assert load_track_yaml_file(path).track_data.genre == "Rock français"
+    assert source.read_text() == ""
+
+
+def test_non_string_model_genre_uses_manual_fallback_only_interactively(
+    tmp_path: Path,
+    release: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = tmp_path / "todo.txt"
+    source.write_text("Artist - First\n")
+    install_lookup(
+        monkeypatch, release, kind="track", selection="option: 1\ngenre: 123\n"
+    )
+    assert not populate.main_loop(source, tmp_path / "Music")
+
+    install_lookup(
+        monkeypatch, release, kind="track", selection="option: 1\ngenre: 123\n"
+    )
+    monkeypatch.setattr(
+        "builtins.input", MagicMock(side_effect=["", "", "rock fra", "", ""])
+    )
+    assert populate.main_loop(source, tmp_path / "Music", interactive=True)
+    path = tmp_path / "Music/Artist/Album [1995]/01 - First.yml"
+    assert load_track_yaml_file(path).track_data.genre == "Rock français"
+
+
+@pytest.mark.parametrize(
+    "value", ["ROCK FRA", "rock francais", "rOcK FrAnÇaIs", "rock francaos"]
+)
+def test_manual_genre_matches_case_accents_and_typos(
+    value: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("builtins.input", MagicMock(side_effect=["", value, ""]))
+    assert populate.manual_genre(tmp_path / "track.yml") == "Rock français"
+
+
+def test_manual_genre_retries_no_match_and_go_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    prompt = MagicMock(
+        side_effect=["", "", "zzzzzzzzzz", "rock fra", "B", "jAzZ", "invalid", ""]
+    )
+    monkeypatch.setattr("builtins.input", prompt)
+    assert populate.manual_genre(tmp_path / "track.yml") == "Jazz"
+    output = capsys.readouterr().out
+    assert "No matching genre found; try again." in output
+    assert "Suggested genre: Rock français" in output
+    assert "Suggested genre: Jazz" in output
+    assert "Please press ENTER or enter B." in output
+
+
+def test_interactive_manual_genre_skip_retains_request(
+    tmp_path: Path,
+    release: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    source = tmp_path / "todo.txt"
+    source.write_text("Artist - First\n")
+    install_lookup(
+        monkeypatch, release, kind="track", selection="option: 1\ngenre: invented\n"
+    )
+    monkeypatch.setattr("builtins.input", MagicMock(side_effect=["", "S"]))
+
+    assert populate.main_loop(source, tmp_path / "Music", interactive=True)
+    assert source.read_text() == "Artist - First\n"
+    assert not (tmp_path / "Music").exists()
+    assert "tracks created=0 skipped=1" in capsys.readouterr().out
+
+
+def test_interactive_manual_genre_reused_for_album_artist(
+    tmp_path: Path,
+    release: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    prepared = populate.prepare_tracks(release, None, tmp_path)
+    prompt = MagicMock(side_effect=["", "rock fra", ""])
+    monkeypatch.setattr("builtins.input", prompt)
+
+    tracks = populate.format_tracks(prepared, "invalid", interactive=True)
+    assert [_track_data(content)["genre"] for _, content in tracks] == [
+        "Rock français",
+        "Rock français",
+    ]
+    assert prompt.call_count == 3
+
+
+def test_interactive_directory_manual_genre_skip(
+    tmp_path: Path, release: dict[str, object], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    album = tmp_path / "Artist/Album [1995]"
+    album.mkdir(parents=True)
+    monkeypatch.setattr(populate, "get_client", lambda: cast(OpenAI, MagicMock()))
+    monkeypatch.setattr(
+        populate, "resolve_album", MagicMock(return_value=(release, "invalid"))
+    )
+    monkeypatch.setattr("builtins.input", MagicMock(side_effect=["", "s"]))
+
+    assert populate.directory_loop(album, interactive=True)
+    assert not list(album.iterdir())
+
+
+def test_interactive_directory_manual_genre_creates_tracks(
+    tmp_path: Path, release: dict[str, object], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    album = tmp_path / "Artist/Album [1995]"
+    album.mkdir(parents=True)
+    monkeypatch.setattr(populate, "get_client", lambda: cast(OpenAI, MagicMock()))
+    monkeypatch.setattr(
+        populate, "resolve_album", MagicMock(return_value=(release, "invalid"))
+    )
+    monkeypatch.setattr(
+        "builtins.input", MagicMock(side_effect=["", "", "rock fra", "", "", ""])
+    )
+
+    assert populate.directory_loop(album, interactive=True)
+    paths = sorted(album.glob("*.yml"))
+    assert len(paths) == 2
+    assert all(
+        load_track_yaml_file(path).track_data.genre == "Rock français" for path in paths
+    )
+
+
 def test_valid_model_genre_precedes_neighbors(
     tmp_path: Path,
     release: dict[str, object],

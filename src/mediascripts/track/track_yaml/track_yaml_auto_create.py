@@ -6,7 +6,9 @@ import logging
 import os
 import re
 import time
+import unicodedata
 from collections.abc import Iterator, Mapping
+from difflib import get_close_matches
 from functools import partial
 from html.parser import HTMLParser
 from io import StringIO
@@ -453,6 +455,8 @@ def select_catalogue_option(
     prompt: str,
     identifiers: list[tuple[str | None, str]],
     kind: str,
+    *,
+    interactive: bool = False,
 ) -> tuple[str | None, str, str]:
     for attempt in range(1, MAX_SELECTION_ATTEMPTS + 1):
         selection = ask_model(client, SELECTION_PROMPT, prompt)
@@ -460,7 +464,10 @@ def select_catalogue_option(
         if genre is None:
             genre = ""
         if not isinstance(genre, str):
-            raise ValueError("Model genre must be a string")
+            if not interactive:
+                raise ValueError("Model genre must be a string")
+            logger.warning("Ignoring non-string model genre %r", genre)
+            genre = ""
         genre = genre.strip()
         if "option" in selection:
             index = selection["option"]
@@ -498,6 +505,8 @@ def resolve_request(
     text: str,
     client: OpenAI,
     catalogue: MusicBrainz,
+    *,
+    interactive: bool = False,
 ) -> tuple[dict[str, object], str | None, str]:
     logger.info("Interpreting request with LLM")
     try:
@@ -628,6 +637,7 @@ def resolve_request(
         f"Numbered options:\n{json.dumps(options, ensure_ascii=False)}",
         identifiers,
         kind,
+        interactive=interactive,
     )
     logger.info(
         "Validated selection: releaseId=%s, recordingId=%s, genre=%r",
@@ -896,8 +906,54 @@ def prepare_tracks(
     return tracks
 
 
+class GenreSkipped(Exception):
+    pass
+
+
+def normalize_genre_name(value: str) -> str:
+    return " ".join(
+        "".join(
+            char
+            for char in unicodedata.normalize("NFKD", value.casefold())
+            if not unicodedata.combining(char)
+        ).split()
+    )
+
+
+def manual_genre(path: Path) -> str:
+    print(f"No valid genre found for {path}")
+    if not confirm_interactive("Press ENTER to enter a genre, press 'S' to skip: "):
+        raise GenreSkipped()
+    genres = {normalize_genre_name(item.value): item.value for item in Genre}
+    while True:
+        normalized = normalize_genre_name(input("Enter genre: "))
+        prefixes = [
+            name for name in genres if normalized and name.startswith(normalized)
+        ]
+        matches = sorted(prefixes, key=lambda name: (len(name), name)) or (
+            get_close_matches(normalized, genres, n=1, cutoff=0.6) if normalized else []
+        )
+        if not matches:
+            print("No matching genre found; try again.")
+            continue
+        match = genres[matches[0]]
+        print(f"Suggested genre: {match}")
+        while True:
+            response = (
+                input("Press ENTER to confirm, press 'B' to go back: ").strip().lower()
+            )
+            if response == "":
+                return match
+            if response == "b":
+                break
+            print("Please press ENTER or enter B.")
+
+
 def format_tracks(
-    prepared: list[tuple[Path, dict[str, object]]], genre: str
+    prepared: list[tuple[Path, dict[str, object]]],
+    genre: str,
+    *,
+    interactive: bool = False,
 ) -> list[tuple[Path, str]]:
     valid_genres = filter_valid_genres([genre])
     if genre and not valid_genres:
@@ -905,14 +961,20 @@ def format_tracks(
             "Ignoring model genre %r: not in the mediascan Genre enum", genre
         )
     tracks: list[tuple[Path, str]] = []
+    manual_genres: dict[Path, str] = {}
     for path, data in prepared:
         track_genre = (
             valid_genres[0] if valid_genres else infer_genre_from_neighbors(path)
         )
         if track_genre is None:
-            raise ValueError(
-                f"No valid genre for {path}: model genre was invalid or missing and no artist clues exist"
-            )
+            if not interactive:
+                raise ValueError(
+                    f"No valid genre for {path}: model genre was invalid or missing and no artist clues exist"
+                )
+            artist_dir = path.parent.parent
+            if artist_dir not in manual_genres:
+                manual_genres[artist_dir] = manual_genre(path)
+            track_genre = manual_genres[artist_dir]
         content = dump_yaml({"trackData": {**data, "genre": track_genre}})
         validate_track_yaml_content(content)
         logger.debug("Validated proposed track YAML: %s\n%s", path, content)
@@ -1219,6 +1281,8 @@ def resolve_album(
     year: int,
     client: OpenAI,
     catalogue: MusicBrainz,
+    *,
+    interactive: bool = False,
 ) -> tuple[dict[str, object], str]:
     terms = album_title_terms(title)
     broadened = False
@@ -1248,6 +1312,7 @@ def resolve_album(
                 f"Numbered options:\n{json.dumps(options, ensure_ascii=False)}",
                 identifiers,
                 "album",
+                interactive=interactive,
             )
             release_id = text_field(candidates[0], "id")
             logger.info(
@@ -1487,6 +1552,7 @@ def directory_loop(
     for index, album in enumerate(albums):
         if count is not None and index >= count:
             break
+        missing: list[tuple[Path, dict[str, object]]] = []
         try:
             artist, title, year = infer_album_identity(
                 album, artist_scope=album != directory
@@ -1508,7 +1574,12 @@ def directory_loop(
                 time.sleep(sleep_between_files)
             if client is None:
                 client = get_client()
-            release, genre = resolve_album(artist, title, year, client, catalogue)
+            if interactive:
+                release, genre = resolve_album(
+                    artist, title, year, client, catalogue, interactive=True
+                )
+            else:
+                release, genre = resolve_album(artist, title, year, client, catalogue)
             prepared = prepare_tracks(
                 release,
                 None,
@@ -1526,7 +1597,7 @@ def directory_loop(
                 len(prepared),
                 len(missing),
             )
-            tracks = format_tracks(missing, genre)
+            tracks = format_tracks(missing, genre, interactive=interactive)
             save_tracks(
                 tracks,
                 album,
@@ -1535,6 +1606,9 @@ def directory_loop(
                 interactive=interactive,
                 progress=progress,
             )
+        except GenreSkipped:
+            logger.info("[%s] Album skipped after genre prompt", album)
+            progress.skipped += len(missing)
         except (APIError, *YAML_ERRORS) as error:
             logger.warning(
                 "[%s] Could not create missing album tracks: %s",
@@ -1971,11 +2045,17 @@ def main_loop(
         logger.info("[%s:%d] Resolving: %s", specific_file, number, text)
         line_started = time.perf_counter()
         request_confirmed = True
+        prepared: list[tuple[Path, dict[str, object]]] = []
         try:
             if client is None:
                 logger.info("Initializing OpenAI-compatible client")
                 client = get_client()
-            release, recording_id, genre = resolve_request(text, client, catalogue)
+            if interactive:
+                release, recording_id, genre = resolve_request(
+                    text, client, catalogue, interactive=True
+                )
+            else:
+                release, recording_id, genre = resolve_request(text, client, catalogue)
             prepared = prepare_tracks(release, recording_id, specific_dir, roots)
             target = prepared[0][0]
             alternate = target.with_suffix(".yaml")
@@ -2000,7 +2080,7 @@ def main_loop(
                 progress.skipped += 1
                 progress.display()
             else:
-                tracks = format_tracks(prepared, genre)
+                tracks = format_tracks(prepared, genre, interactive=interactive)
                 output_root = target.parent.parent.parent
                 request_confirmed = save_tracks(
                     tracks,
@@ -2024,6 +2104,12 @@ def main_loop(
                                     actual,
                                     error,
                                 )
+        except GenreSkipped:
+            deferred += 1
+            progress.skipped += len(prepared)
+            logger.info(
+                "[%s:%d] Request retained after genre prompt", specific_file, number
+            )
         except APIStatusError as error:
             logger.warning(
                 "[%s:%d] Provider HTTP %d: %s. Check LLM_BASE_URL, LLM_API_KEY and LLM_MODEL.",
