@@ -271,6 +271,135 @@ def test_track_selection_presents_album_before_joint_credit_single(
     assert '"primary-type": "Single"' not in prompt[1]["content"]
 
 
+@pytest.mark.parametrize("rejection_stage", ["intent", "selection"])
+def test_rejected_title_track_request_recovers_full_album(
+    tmp_path: Path,
+    release: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+    rejection_stage: str,
+) -> None:
+    source = tmp_path / "todo.txt"
+    source.write_text("Prof - Good Time Boy\n")
+    release["title"] = "Good Time Boy"
+    release["date"] = "2026-06-26"
+    release["artist-credit"] = [{"name": "Prof"}]
+    release["release-group"] = {
+        "primary-type": "Album",
+        "first-release-date": "2026-06-26",
+        "secondary-types": [],
+    }
+    media = cast(list[dict[str, object]], release["media"])
+    album_tracks = cast(list[dict[str, object]], media[0]["tracks"])
+    album_tracks[0]["title"] = "Good Time Boy"
+    album_tracks[0]["artist-credit"] = [
+        {"name": "Prof", "joinphrase": ", "},
+        {"name": "Fueled by 808"},
+    ]
+    intent = "kind: track\nartist: Prof\ntitle: Good Time Boy\n"
+    rejected = "error: No convincing match exists.\n"
+    responses = (
+        [rejected, "genre: Classic Rock\n"]
+        if rejection_stage == "intent"
+        else [intent, rejected, "genre: Classic Rock\n"]
+    )
+    client = model_client(*responses)
+    monkeypatch.setattr(populate, "get_client", lambda: cast(OpenAI, client))
+
+    recording_result = {
+        "recordings": [
+            {
+                "id": RECORDING_ID,
+                "title": "Good Time Boy",
+                "artist-credit": [{"name": "Prof"}],
+                "releases": [
+                    {
+                        "id": RELEASE_ID,
+                        "title": "Good Time Boy",
+                        "date": "2026-06-26",
+                        "artist-credit": [{"name": "Prof"}],
+                        "release-group": {
+                            "primary-type": "Album",
+                            "first-release-date": "2026-06-26",
+                            "secondary-types": [],
+                        },
+                    }
+                ],
+            }
+        ]
+    }
+    album_result = {
+        "releases": [
+            {
+                "id": RELEASE_ID,
+                "title": "Good Time Boy",
+                "date": "2026-06-26",
+                "artist-credit": [{"name": "Prof"}],
+                "release-group": {
+                    "primary-type": "Album",
+                    "first-release-date": "2026-06-26",
+                    "secondary-types": [],
+                },
+            }
+        ]
+    }
+    payloads = [
+        *(
+            [BytesIO(json.dumps(recording_result).encode())]
+            if rejection_stage == "selection"
+            else []
+        ),
+        BytesIO(json.dumps(album_result).encode()),
+        BytesIO(json.dumps(release).encode()),
+    ]
+    network = MagicMock(side_effect=payloads)
+    monkeypatch.setattr(catalogue_http, "urlopen", network)
+    monkeypatch.setattr(populate, "urlopen", network)
+    monkeypatch.setattr(populate.time, "sleep", MagicMock())
+
+    assert populate.main_loop(source, tmp_path / "Music")
+    album_dir = tmp_path / "Music/Prof/Good Time Boy [2026]"
+    assert sorted(path.name for path in album_dir.glob("*.yml")) == [
+        "01 - Good Time Boy.yml",
+        "02 - Second.yml",
+    ]
+    title_track = _track_data((album_dir / "01 - Good Time Boy.yml").read_text())
+    assert title_track["albumartist"] == "Prof"
+    assert title_track["artist"] == "Prof, Fueled by 808"
+    assert source.read_text() == ""
+    assert network.call_count == len(payloads)
+
+
+def test_title_track_album_fallback_requires_track_in_album(
+    tmp_path: Path,
+    release: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    release["title"] = "Good Time Boy"
+    release["artist-credit"] = [{"name": "Prof"}]
+    release["release-group"] = {"primary-type": "Album", "secondary-types": []}
+    media = cast(list[dict[str, object]], release["media"])
+    cast(list[dict[str, object]], media[0]["tracks"])[0]["title"] = "Not The Song"
+    candidate = {
+        "id": RELEASE_ID,
+        "title": "Good Time Boy",
+        "date": "2026-06-26",
+        "artist-credit": [{"name": "Prof"}],
+        "release-group": {"primary-type": "Album", "secondary-types": []},
+    }
+    network = MagicMock(
+        side_effect=[
+            BytesIO(json.dumps({"releases": [candidate]}).encode()),
+            BytesIO(json.dumps(release).encode()),
+        ]
+    )
+    monkeypatch.setattr(catalogue_http, "urlopen", network)
+
+    with pytest.raises(populate.NoCatalogueMatch, match="contains a matching track"):
+        populate.resolve_title_track_album(
+            "Prof", "Good Time Boy", cast(OpenAI, MagicMock()), populate.MusicBrainz()
+        )
+
+
 def test_original_lp_is_selected_over_single_and_rerelease() -> None:
     options = [
         {

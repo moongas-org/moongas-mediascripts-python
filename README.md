@@ -1,5 +1,4 @@
 <img src="https://raw.githubusercontent.com/moongas-org/moongas-mediatunes-web-vue/refs/heads/main/client/public/moongas.svg" width="128" height="128">
-
 # moongas-mediascripts-python  
 
 > 🚧 **Status: Work in Progress (WIP)**  
@@ -1117,6 +1116,10 @@ according to ListenBrainz:
 Spaced `-`, `—`, `–`, `by`, and `par` delimit request parts. For `by` and
 `par`, put the title before the artist; dash-separated requests use context to
 identify each part.
+If the model cannot interpret or select a request whose title is also an album
+title, the script can recover through MusicBrainz only when a full album release
+by that artist contains the exact title track. It then creates the full album
+using the album release's artist credit and date.
 
 ```text
 Nirvana - Come As You Are (track)
