@@ -369,6 +369,69 @@ def test_rejected_title_track_request_recovers_full_album(
     assert network.call_count == len(payloads)
 
 
+def test_null_recording_releases_use_associated_album_hint(
+    tmp_path: Path,
+    release: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = tmp_path / "todo.txt"
+    source.write_text("Olivia Dean - Man I Need\n")
+    release["title"] = "The Art of Loving"
+    release["date"] = "2025-09-26"
+    release["artist-credit"] = [{"name": "Olivia Dean"}]
+    release["release-group"] = {
+        "primary-type": "Album",
+        "first-release-date": "2025-09-26",
+        "secondary-types": [],
+    }
+    media = cast(list[dict[str, object]], release["media"])
+    tracks = cast(list[dict[str, object]], media[0]["tracks"])
+    tracks[0]["title"] = "Man I Need"
+    tracks[0]["artist-credit"] = [{"name": "Olivia Dean"}]
+
+    client = model_client("kind: track\nartist: Olivia Dean\ntitle: Man I Need")
+    monkeypatch.setattr(populate, "get_client", lambda: cast(OpenAI, client))
+    monkeypatch.setattr(
+        populate,
+        "associated_album_hint",
+        MagicMock(return_value=("The Art of Loving", 2025)),
+    )
+    monkeypatch.setattr(
+        populate,
+        "resolve_title_track_album",
+        MagicMock(return_value=(release, "Pop")),
+    )
+    recording_result = {
+        "recordings": [
+            {
+                "id": RECORDING_ID,
+                "title": "Man I Need",
+                "artist-credit": [{"name": "Olivia Dean"}],
+                "releases": None,
+            }
+        ]
+    }
+    network = MagicMock(
+        side_effect=[
+            BytesIO(json.dumps(recording_result).encode()),
+        ]
+    )
+    monkeypatch.setattr(catalogue_http, "urlopen", network)
+    monkeypatch.setattr(populate.time, "sleep", MagicMock())
+
+    assert populate.main_loop(source, tmp_path / "Music")
+    assert len(list((tmp_path / "Music").rglob("*.yml"))) == 2
+    assert source.read_text() == ""
+
+
+def test_selection_options_skips_recording_candidate_without_releases() -> None:
+    with pytest.raises(ValueError, match="no recording/release options"):
+        populate.selection_options(
+            [{"id": RECORDING_ID, "title": "Man I Need", "releases": None}],
+            "track",
+        )
+
+
 def test_title_track_album_fallback_requires_track_in_album(
     tmp_path: Path,
     release: dict[str, object],
