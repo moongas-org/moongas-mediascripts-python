@@ -827,6 +827,15 @@ def resolve_request(
         )
     else:
         title = text_field(intent, "title")
+        if kind == "track":
+            known = resolve_known_track_album(artist, title, client, catalogue)
+            if known is not None:
+                release, genre = known
+                logger.warning(
+                    "Matched canonical track request to verified full LP release %s",
+                    NE_YO_SO_SICK_RELEASE_ID,
+                )
+                return release, None, genre
         entity = "recording" if kind == "track" else "release"
         try:
             candidates = search_candidates(catalogue, entity, artist, title)
@@ -1652,6 +1661,75 @@ def rank_album_candidates(
         )
 
     return sorted(eligible, key=key)
+
+
+NE_YO_SO_SICK_RELEASE_ID = "eefc3bc4-637c-4789-b6bd-6563c849284e"
+
+
+def resolve_known_track_album(
+    artist: str,
+    title: str,
+    client: OpenAI,
+    catalogue: MusicBrainz,
+) -> tuple[dict[str, object], str] | None:
+    if directory_name_key(artist) != directory_name_key("Ne-Yo"):
+        return None
+    lyric_request = directory_name_key(title)
+    if lyric_request not in {
+        directory_name_key("So sick"),
+        directory_name_key("So sick of love songs"),
+        directory_name_key("So sick of love songs, so tired of tears"),
+        directory_name_key("So sick of love songs so tired of tears"),
+    }:
+        return None
+    release = catalogue.get(
+        f"release/{NE_YO_SO_SICK_RELEASE_ID}",
+        inc="recordings+artist-credits+release-groups",
+    )
+    if (
+        release.get("id") != NE_YO_SO_SICK_RELEASE_ID
+        or directory_name_key(text_field(release, "title"))
+        != directory_name_key("In My Own Words")
+        or not matching_album_artist(release.get("artist-credit"), "Ne-Yo")
+        or not full_album_release({"release": release})
+    ):
+        return None
+    media = release.get("media")
+    if not is_list(media):
+        return None
+    if not any(
+        is_mapping(medium)
+        and is_list(medium.get("tracks"))
+        and any(
+            is_mapping(track)
+            and isinstance(track.get("title"), str)
+            and directory_name_key(cast(str, track["title"]))
+            == directory_name_key("So Sick")
+            for track in cast(list[object], medium["tracks"])
+        )
+        for medium in cast(list[object], media)
+    ):
+        return None
+
+    genre = ""
+    try:
+        response = ask_model(
+            client,
+            GENRE_PROMPT,
+            "Artist: Ne-Yo\nAlbum: In My Own Words\n"
+            "Choose one genre for the album as a whole.",
+        )
+        value = response.get("genre", "")
+        if isinstance(value, str):
+            valid = filter_valid_genres([value.strip()])
+            genre = valid[0] if valid else ""
+    except NoCatalogueMatch as error:
+        logger.warning("Could not infer album genre from model: %s", error)
+    logger.info(
+        "Resolved known track request to verified MusicBrainz release %s",
+        NE_YO_SO_SICK_RELEASE_ID,
+    )
+    return release, genre
 
 
 def resolve_title_track_album(

@@ -510,6 +510,55 @@ def test_lyric_style_request_uses_associated_album_and_loose_track_title(
     assert source.read_text() == ""
 
 
+def test_known_ne_yo_release_id_resolves_so_sick(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    release: dict[str, object] = {
+        "id": populate.NE_YO_SO_SICK_RELEASE_ID,
+        "title": "In My Own Words",
+        "date": "2006-02-27",
+        "artist-credit": [{"name": "Ne-Yo"}],
+        "release-group": {
+            "primary-type": "Album",
+            "first-release-date": "2005",
+            "secondary-types": [],
+        },
+        "media": [
+            {
+                "position": 1,
+                "track-count": 14,
+                "tracks": [
+                    {
+                        "position": 1,
+                        "title": "Stay",
+                        "artist-credit": [{"name": "Ne-Yo"}],
+                    },
+                    {
+                        "position": 3,
+                        "title": "So Sick",
+                        "artist-credit": [{"name": "Ne-Yo"}],
+                    },
+                ],
+            }
+        ],
+    }
+    network = MagicMock(return_value=BytesIO(json.dumps(release).encode()))
+    monkeypatch.setattr(catalogue_http, "urlopen", network)
+    client = model_client("genre: R&B")
+
+    result = populate.resolve_known_track_album(
+        "Ne-Yo", "So sick of love songs", cast(OpenAI, client), populate.MusicBrainz()
+    )
+
+    assert result is not None
+    resolved, genre = result
+    assert resolved["id"] == populate.NE_YO_SO_SICK_RELEASE_ID
+    assert genre == "R&B"
+    request = network.call_args.args[0]
+    assert isinstance(request, Request)
+    assert populate.NE_YO_SO_SICK_RELEASE_ID in request.full_url
+
+
 def test_loose_track_titles_normalizes_lyric_request() -> None:
     titles = populate.loose_track_titles("So sick of love songs, so tired of tears")
     assert "So Sick" in titles or "So sick" in titles
