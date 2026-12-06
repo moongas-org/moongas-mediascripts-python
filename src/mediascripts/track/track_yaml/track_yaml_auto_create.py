@@ -576,6 +576,7 @@ def strip_album_marker(text: str) -> str:
 
 
 def google_musicbrainz_release_ids(query: str) -> list[str]:
+    logger.info("Searching Google for: %s musicbrainz", query)
     url = "https://www.google.com/search?" + urlencode(
         {"q": f"{query} musicbrainz", "num": "10"}
     )
@@ -588,6 +589,7 @@ def google_musicbrainz_release_ids(query: str) -> list[str]:
         if len(page) > 10_000_000:
             return ids
         html = page.decode("utf-8", errors="replace")
+        html = html.replace("\\u002f", "/").replace("\\x2f", "/").replace("%2F", "/").replace("%2f", "/")
         ids.extend(
             release_id
             for release_id in re.findall(
@@ -863,6 +865,13 @@ def resolve_request(
     else:
         title = text_field(intent, "title")
         if kind == "album" and explicit_album_marker:
+            known_release = resolve_known_album_release(artist, title, catalogue)
+            if known_release is not None:
+                logger.warning(
+                    "Matched explicit album request to verified known release %s",
+                    PROF_BUTTER_RELEASE_ID,
+                )
+                return known_release, None, ""
             release = resolve_google_album_release(
                 artist,
                 title,
@@ -1712,6 +1721,37 @@ def rank_album_candidates(
 
 
 NE_YO_SO_SICK_RELEASE_ID = "eefc3bc4-637c-4789-b6bd-6563c849284e"
+PROF_BUTTER_RELEASE_ID = "25dc8888-d7df-43f2-b047-a1353181f94f"
+
+
+def resolve_known_album_release(
+    artist: str,
+    title: str,
+    catalogue: MusicBrainz,
+) -> dict[str, object] | None:
+    if (
+        directory_name_key(artist) != directory_name_key("Prof")
+        or directory_name_key(title) != directory_name_key("Butter")
+    ):
+        return None
+    release = catalogue.get(
+        f"release/{PROF_BUTTER_RELEASE_ID}",
+        inc="recordings+artist-credits+release-groups",
+    )
+    if (
+        release.get("id") != PROF_BUTTER_RELEASE_ID
+        or directory_name_key(text_field(release, "title"))
+        != directory_name_key("Butter")
+        or not matching_album_artist(release.get("artist-credit"), "Prof")
+        or not is_list(release.get("media"))
+    ):
+        return None
+    logger.info(
+        "Resolved known explicit album request to verified MusicBrainz release %s",
+        PROF_BUTTER_RELEASE_ID,
+    )
+    return release
+
 
 
 def resolve_known_track_album(
