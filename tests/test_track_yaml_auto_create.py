@@ -139,6 +139,10 @@ def install_lookup(
         }
     client = model_client(intent, selection)
     monkeypatch.setattr(populate, "get_client", lambda: cast(OpenAI, client))
+    def no_google_release_ids(_query: str) -> list[str]:
+        return []
+
+    monkeypatch.setattr(populate, "google_musicbrainz_release_ids", no_google_release_ids)
     network = MagicMock(
         side_effect=[
             BytesIO(json.dumps(candidates).encode()),
@@ -149,6 +153,75 @@ def install_lookup(
     monkeypatch.setattr(populate, "urlopen", network)
     monkeypatch.setattr(populate.time, "sleep", MagicMock())
     return client, network
+
+
+def test_album_marker_is_stripped_before_intent_and_search(
+    tmp_path: Path,
+    release: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = tmp_path / "todo.txt"
+    source.write_text("Prof - Butter (album)\n")
+    client = model_client("kind: album\nartist: Prof\ntitle: Butter")
+    monkeypatch.setattr(populate, "get_client", lambda: cast(OpenAI, client))
+    monkeypatch.setattr(
+        populate,
+        "resolve_google_album_release",
+        MagicMock(return_value=release),
+    )
+    monkeypatch.setattr(
+        catalogue_http,
+        "urlopen",
+        MagicMock(
+            return_value=BytesIO(
+                json.dumps(
+                    {"releases": [{"id": RELEASE_ID, "title": "Butter"}]}
+                ).encode()
+            )
+        ),
+    )
+
+    resolved = populate.resolve_request(
+        "Prof - Butter (album)", cast(OpenAI, client), populate.MusicBrainz()
+    )
+    assert resolved[0]["title"] == "Album"
+    prompt = client.chat.completions.create.call_args_list[0].kwargs["messages"][1][
+        "content"
+    ]
+    assert "Prof - Butter" in prompt
+    assert "(album)" not in prompt
+
+
+def test_google_musicbrainz_release_id_is_verified(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    release: dict[str, object] = {
+        "id": "25dc8888-d7df-43f2-b047-a1353181f94f",
+        "title": "Butter",
+        "date": "2023",
+        "artist-credit": [{"name": "Prof"}],
+        "release-group": {
+            "primary-type": "Album",
+            "first-release-date": "2023",
+            "secondary-types": [],
+        },
+    }
+    monkeypatch.setattr(
+        populate,
+        "google_musicbrainz_release_ids",
+        MagicMock(return_value=["25dc8888-d7df-43f2-b047-a1353181f94f"]),
+    )
+    network = MagicMock(return_value=BytesIO(json.dumps(release).encode()))
+    monkeypatch.setattr(catalogue_http, "urlopen", network)
+
+    result = populate.resolve_google_album_release(
+        "Prof", "Butter", 2023, populate.MusicBrainz()
+    )
+
+    assert result == release
+    request = network.call_args.args[0]
+    assert isinstance(request, Request)
+    assert "25dc8888-d7df-43f2-b047-a1353181f94f" in request.full_url
 
 
 def test_album_end_to_end(
@@ -188,7 +261,7 @@ def test_album_end_to_end(
     )
     assert client.chat.completions.create.call_count == 2
     assert (
-        "Artist - Album (album)"
+        "Artist - Album"
         in client.chat.completions.create.call_args_list[0].kwargs["messages"][1][
             "content"
         ]

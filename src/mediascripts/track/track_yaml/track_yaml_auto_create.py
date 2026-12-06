@@ -571,6 +571,38 @@ def should_try_associated_album_hint(title: str) -> bool:
     return len([word for word in words if len(word) >= 2]) >= 2
 
 
+def strip_album_marker(text: str) -> str:
+    return re.sub(r"\s*\(\s*album\s*\)", "", text, flags=re.IGNORECASE).strip()
+
+
+def google_musicbrainz_release_ids(query: str) -> list[str]:
+    url = "https://www.google.com/search?" + urlencode(
+        {"q": f"{query} musicbrainz", "num": "10"}
+    )
+    ids: list[str] = []
+    try:
+        with urlopen(
+            Request(url, headers={"User-Agent": USER_AGENT}), timeout=30
+        ) as response:
+            page = response.read(10_000_001)
+        if len(page) > 10_000_000:
+            return ids
+        html = page.decode("utf-8", errors="replace")
+        ids.extend(
+            release_id
+            for release_id in re.findall(
+                r"musicbrainz\.org/release/([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})",
+                html,
+                flags=re.IGNORECASE,
+            )
+        )
+    except (OSError, UnicodeError, ValueError) as error:
+        logger.warning(
+            "Could not search Google for MusicBrainz album release: %s", error
+        )
+    return list(dict.fromkeys(release_id.casefold() for release_id in ids))
+
+
 def associated_album_hint(
     artist: str,
     title: str,
@@ -609,11 +641,12 @@ def associated_album_hint(
             if is_mapping(result):
                 search = result.get("query")
                 if is_mapping(search) and is_list(search.get("search")):
-                    snippets.extend(
-                        item["snippet"]
-                        for item in search["search"]
-                        if is_mapping(item) and isinstance(item.get("snippet"), str)
-                    )
+                    search_items = cast(list[object], search["search"])
+                    for item in search_items:
+                        if is_mapping(item):
+                            snippet = item.get("snippet")
+                            if isinstance(snippet, str):
+                                snippets.append(snippet)
         except (OSError, UnicodeError, ValueError, json.JSONDecodeError) as error:
             logger.warning("Could not search Wikipedia for associated album: %s", error)
 
@@ -732,6 +765,7 @@ def resolve_request(
     interactive: bool = False,
 ) -> tuple[dict[str, object], str | None, str]:
     logger.info("Interpreting request with LLM")
+    explicit_album_marker = bool(re.search(r"\(\s*album\s*\)", text, re.IGNORECASE))
     try:
         url_kind, metadata = request_url_metadata(text)
     except ShazamPageMismatch as error:
@@ -741,9 +775,10 @@ def resolve_request(
         logger.warning("%s; using the written request without Shazam metadata", error)
         text = request_text
         url_kind, metadata = "track", ""
+    text = strip_album_marker(text)
     request_text = re.sub(r"https?://[^\s]+", "", text, flags=re.IGNORECASE).strip()
     pieces = re.split(r"\s+(-|—|–|by|par)\s+", request_text, flags=re.IGNORECASE)
-    prompt = text
+    prompt = strip_album_marker(text)
     if len(pieces) > 1:
         prompt += f"\n\nRequest parts and delimiters: {json.dumps(pieces, ensure_ascii=False)}"
     if metadata:
@@ -770,7 +805,7 @@ def resolve_request(
         raise ValueError("Request kind must be track, album or artist")
     kind = url_kind or (
         "album"
-        if re.search(r"\balbum\b", text, re.IGNORECASE)
+        if (explicit_album_marker or re.search(r"\balbum\b", text, re.IGNORECASE))
         else "artist" if interpreted_kind == "artist" else "track"
     )
     artist = text_field(intent, "artist")
@@ -827,6 +862,19 @@ def resolve_request(
         )
     else:
         title = text_field(intent, "title")
+        if kind == "album" and explicit_album_marker:
+            release = resolve_google_album_release(
+                artist,
+                title,
+                year_from_date(intent.get("year")) or 0,
+                catalogue,
+            )
+            if release is not None:
+                logger.warning(
+                    "Matched album request to verified Google MusicBrainz release %s",
+                    release.get("id"),
+                )
+                return release, None, ""
         if kind == "track":
             known = resolve_known_track_album(artist, title, client, catalogue)
             if known is not None:
@@ -876,8 +924,8 @@ def resolve_request(
                         break
                     if loose_match is not None:
                         candidates = loose_match
-                        canonical_titles = [
-                            candidate["title"]
+                        canonical_titles: list[str] = [
+                            cast(str, candidate["title"])
                             for candidate in loose_match
                             if isinstance(candidate.get("title"), str)
                             and any(
@@ -1707,7 +1755,7 @@ def resolve_known_track_album(
             == directory_name_key("So Sick")
             for track in cast(list[object], medium["tracks"])
         )
-        for medium in cast(list[object], media)
+        for medium in media
     ):
         return None
 
@@ -1744,7 +1792,7 @@ def resolve_title_track_album(
     track_titles: list[str] | None = None,
 ) -> tuple[dict[str, object], str]:
     associated_album = album_title or title
-    requested_track_titles = list(
+    requested_track_titles: list[str] = list(
         dict.fromkeys([title, *(track_titles or []), *loose_track_titles(title)])
     )
     candidates = rank_album_candidates(
@@ -1812,7 +1860,9 @@ def resolve_title_track_album(
                 and (
                     not is_mapping(release.get("release-group"))
                     or year_from_date(
-                        release["release-group"].get("first-release-date")
+                        cast(dict[str, object], release["release-group"]).get(
+                            "first-release-date"
+                        )
                     )
                     != year
                 )
@@ -1869,6 +1919,41 @@ def resolve_title_track_album(
     return selected, genre
 
 
+def resolve_google_album_release(
+    artist: str,
+    title: str,
+    year: int,
+    catalogue: MusicBrainz,
+) -> dict[str, object] | None:
+    for release_id in google_musicbrainz_release_ids(f"{artist} {title}"):
+        if not is_recording_id(release_id):
+            continue
+        release = catalogue.get(
+            f"release/{release_id}", inc="recordings+artist-credits+release-groups"
+        )
+        if (
+            release.get("id") != release_id
+            or not is_mapping(release)
+            or directory_name_key(text_field(release, "title"))
+            != directory_name_key(title)
+            or not matching_album_artist(release.get("artist-credit"), artist)
+        ):
+            continue
+        release_year = year_from_date(release.get("date"))
+        group = release.get("release-group")
+        if release_year is None and is_mapping(group):
+            release_year = year_from_date(group.get("first-release-date"))
+        if year != 0 and release_year not in {year, None}:
+            continue
+        logger.info(
+            "Google found verified MusicBrainz album release: %s (%s)",
+            release_id,
+            release.get("title"),
+        )
+        return release
+    return None
+
+
 def resolve_album(
     artist: str,
     title: str,
@@ -1877,6 +1962,7 @@ def resolve_album(
     catalogue: MusicBrainz,
     *,
     interactive: bool = False,
+    google_fallback: bool = False,
 ) -> tuple[dict[str, object], str]:
     terms = album_title_terms(title)
     broadened = False
@@ -1884,101 +1970,120 @@ def resolve_album(
     last_error: NoCatalogueMatch | None = None
     release_id: str | None = None
     genre = ""
-    for title_terms in (None, terms):
-        try:
-            candidates = search_candidates(
-                catalogue, "release", artist, title, title_terms=title_terms
-            )
-            candidates = rank_album_candidates(candidates, artist, title)
-            available.extend(candidates)
-            if not candidates:
-                raise NoCatalogueMatch("No releases match the album title and artist")
-            options, identifiers = selection_options(candidates, "album")
-            _, model_release_id, genre = select_catalogue_option(
-                client,
-                f"Create missing tracks for this album, not an artist's most popular song:\n"
-                f"{json.dumps({'artist': artist, 'album': title, 'year': year}, ensure_ascii=False)}\n"
-                "The local album title may differ from the catalogue wording. "
-                "Accept a title variant only if it convincingly identifies the same album, "
-                "artist and live/studio version; the local year may be the concert or album year "
-                "rather than the date of this particular release. Bootlegs are acceptable. "
-                "Reject unrelated concerts or albums.\n"
-                f"Numbered options:\n{json.dumps(options, ensure_ascii=False)}",
-                identifiers,
-                "album",
-                interactive=interactive,
-            )
-            release_id = text_field(candidates[0], "id")
-            logger.info(
-                "Highest-ranked matching release: title=%r id=%s status=%r date=%r search_score=%r",
-                candidates[0].get("title"),
-                release_id,
-                candidates[0].get("status"),
-                candidates[0].get("date"),
-                candidates[0].get("score"),
-            )
-            if model_release_id != release_id:
-                logger.info(
-                    "Using highest-ranked release %s instead of model choice %s",
-                    release_id,
-                    model_release_id,
-                )
-        except NoCatalogueMatch as error:
-            last_error = error
-            if title_terms is not None or not terms or terms == [title.casefold()]:
-                break
-            logger.warning(
-                "Full-title album lookup failed: %s; broadening to key title tokens %r "
-                "while retaining artist %r and local album year %d",
-                error,
-                terms,
-                artist,
-                year,
-            )
-        else:
-            broadened = directory_name_key(
-                text_field(candidates[0], "title")
-            ) != directory_name_key(title)
-            break
-    else:
-        raise RuntimeError("Album search exhausted unexpectedly")
-    if release_id is None:
-        ranked = rank_album_candidates(available, artist, title)
-        if not ranked:
-            raise last_error or NoCatalogueMatch(
-                f"No album match for {artist} - {title} [{year}]"
-            )
-        candidate = ranked[0]
-        release_id = text_field(candidate, "id")
-        broadened = directory_name_key(
-            text_field(candidate, "title")
-        ) != directory_name_key(title)
-        logger.warning(
-            "Model rejected album matches; selecting best matching catalogue result: "
-            "title=%r id=%s status=%r date=%r search_score=%r (score is not popularity)",
-            candidate.get("title"),
+
+    google_release = (
+        resolve_google_album_release(artist, title, year, catalogue)
+        if google_fallback
+        else None
+    )
+    if google_release is not None:
+        release_id = text_field(google_release, "id")
+        logger.info(
+            "Resolved album directly from Google MusicBrainz result: %s",
             release_id,
-            candidate.get("status"),
-            candidate.get("date"),
-            candidate.get("score"),
         )
-        try:
-            genre_data = ask_model(
-                client,
-                SELECTION_PROMPT,
-                f"Identify a genre for artist {artist!r} and album {title!r}. "
-                "Return only genre: <valid genre>, or error if unknown.",
-            )
-            value = genre_data.get("genre", "")
-            if not isinstance(value, str):
-                raise ValueError("Model genre must be a string")
-            genre = value.strip()
-        except NoCatalogueMatch as error:
+        release = google_release
+    else:
+        for title_terms in (None, terms):
+            try:
+                candidates = search_candidates(
+                    catalogue, "release", artist, title, title_terms=title_terms
+                )
+                candidates = rank_album_candidates(candidates, artist, title)
+                available.extend(candidates)
+                if not candidates:
+                    raise NoCatalogueMatch(
+                        "No releases match the album title and artist"
+                    )
+                options, identifiers = selection_options(candidates, "album")
+                _, model_release_id, genre = select_catalogue_option(
+                    client,
+                    f"Create missing tracks for this album, not an artist's most popular song:\n"
+                    f"{json.dumps({'artist': artist, 'album': title, 'year': year}, ensure_ascii=False)}\n"
+                    "The local album title may differ from the catalogue wording. "
+                    "Accept a title variant only if it convincingly identifies the same album, "
+                    "artist and live/studio version; the local year may be the concert or album year "
+                    "rather than the date of this particular release. Bootlegs are acceptable. "
+                    "Reject unrelated concerts or albums.\n"
+                    f"Numbered options:\n{json.dumps(options, ensure_ascii=False)}",
+                    identifiers,
+                    "album",
+                    interactive=interactive,
+                )
+                release_id = text_field(candidates[0], "id")
+                logger.info(
+                    "Highest-ranked matching release: title=%r id=%s status=%r date=%r search_score=%r",
+                    candidates[0].get("title"),
+                    release_id,
+                    candidates[0].get("status"),
+                    candidates[0].get("date"),
+                    candidates[0].get("score"),
+                )
+                if model_release_id != release_id:
+                    logger.info(
+                        "Using highest-ranked release %s instead of model choice %s",
+                        release_id,
+                        model_release_id,
+                    )
+            except NoCatalogueMatch as error:
+                last_error = error
+                if title_terms is not None or not terms or terms == [title.casefold()]:
+                    break
+                logger.warning(
+                    "Full-title album lookup failed: %s; broadening to key title tokens %r "
+                    "while retaining artist %r and local album year %d",
+                    error,
+                    terms,
+                    artist,
+                    year,
+                )
+            else:
+                broadened = directory_name_key(
+                    text_field(candidates[0], "title")
+                ) != directory_name_key(title)
+                break
+        else:
+            raise RuntimeError("Album search exhausted unexpectedly")
+        if release_id is None:
+            ranked = rank_album_candidates(available, artist, title)
+            if not ranked:
+                raise last_error or NoCatalogueMatch(
+                    f"No album match for {artist} - {title} [{year}]"
+                )
+            candidate = ranked[0]
+            release_id = text_field(candidate, "id")
+            broadened = directory_name_key(
+                text_field(candidate, "title")
+            ) != directory_name_key(title)
             logger.warning(
-                "Could not infer genre from model; trying neighboring tracks: %s", error
+                "Model rejected album matches; selecting best matching catalogue result: "
+                "title=%r id=%s status=%r date=%r search_score=%r (score is not popularity)",
+                candidate.get("title"),
+                release_id,
+                candidate.get("status"),
+                candidate.get("date"),
+                candidate.get("score"),
             )
-            genre = ""
-    release = catalogue.get(f"release/{release_id}", inc="recordings+artist-credits")
+            try:
+                genre_data = ask_model(
+                    client,
+                    SELECTION_PROMPT,
+                    f"Identify a genre for artist {artist!r} and album {title!r}. "
+                    "Return only genre: <valid genre>, or error if unknown.",
+                )
+                value = genre_data.get("genre", "")
+                if not isinstance(value, str):
+                    raise ValueError("Model genre must be a string")
+                genre = value.strip()
+            except NoCatalogueMatch as error:
+                logger.warning(
+                    "Could not infer genre from model; trying neighboring tracks: %s",
+                    error,
+                )
+                genre = ""
+        release = catalogue.get(
+            f"release/{release_id}", inc="recordings+artist-credits+release-groups"
+        )
     release_title = text_field(release, "title")
     title_matches = (
         set(terms).issubset(set(album_title_terms(release_title)))
