@@ -452,7 +452,10 @@ def test_lyric_style_request_uses_associated_album_and_loose_track_title(
     tracks[0]["title"] = "So Sick"
     tracks[0]["artist-credit"] = [{"name": "Ne-Yo"}]
 
-    client = model_client("kind: track\nartist: Ne-Yo\ntitle: So Sick")
+    client = model_client(
+        "kind: track\nartist: Ne-Yo\ntitle: So Sick",
+        "option: 1\ngenre: R&B",
+    )
     monkeypatch.setattr(populate, "get_client", lambda: cast(OpenAI, client))
     monkeypatch.setattr(
         populate,
@@ -464,17 +467,43 @@ def test_lyric_style_request_uses_associated_album_and_loose_track_title(
         "resolve_title_track_album",
         MagicMock(return_value=(release, "R&B")),
     )
+    loose_recording = {
+        "recordings": [
+            {
+                "id": RECORDING_ID,
+                "title": "So Sick",
+                "artist-credit": [{"name": "Ne-Yo"}],
+                "releases": [
+                    {
+                        "id": RELEASE_ID,
+                        "title": "In My Own Words",
+                        "date": "2006-02-28",
+                        "artist-credit": [{"name": "Ne-Yo"}],
+                        "release-group": {
+                            "primary-type": "Album",
+                            "first-release-date": "2006-02-28",
+                            "secondary-types": [],
+                        },
+                    }
+                ],
+            }
+        ]
+    }
     network = MagicMock(
         side_effect=[
             BytesIO(b'{"recordings": []}'),
             BytesIO(b'{"recordings": []}'),
+            BytesIO(json.dumps(loose_recording).encode()),
+            BytesIO(json.dumps(release).encode()),
         ]
     )
     monkeypatch.setattr(catalogue_http, "urlopen", network)
     monkeypatch.setattr(populate.time, "sleep", MagicMock())
 
     assert populate.main_loop(source, tmp_path / "Music")
-    assert len(list((tmp_path / "Music").rglob("*.yml"))) == 2
+    files = list((tmp_path / "Music").rglob("*.yml"))
+    assert len(files) == 1
+    assert _track_data(files[0].read_text())["title"] == "So Sick"
     assert source.read_text() == ""
 
 

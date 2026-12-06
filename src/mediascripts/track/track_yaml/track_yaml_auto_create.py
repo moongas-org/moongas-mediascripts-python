@@ -845,33 +845,56 @@ def resolve_request(
                         catalogue, entity, artist, title, without_artist=True
                     )
                 except NoCatalogueMatch:
-                    hint = (
-                        associated_album_hint(artist, title, client)
-                        if should_try_associated_album_hint(title)
-                        else None
-                    )
-                    if hint is not None:
-                        album_title, album_year = hint
+                    loose_match: list[dict[str, object]] | None = None
+                    for loose_title in loose_track_titles(title):
+                        if loose_title.casefold() == title.casefold():
+                            continue
                         try:
-                            release, genre = resolve_title_track_album(
-                                artist,
-                                title,
-                                client,
+                            loose_match = search_candidates(
                                 catalogue,
-                                interactive=interactive,
-                                album_title=album_title,
-                                year=album_year,
-                                track_titles=loose_track_titles(title),
+                                entity,
+                                artist,
+                                loose_title,
+                                without_artist=True,
                             )
                         except NoCatalogueMatch:
-                            pass
-                        else:
-                            logger.warning(
-                                "Recording search found no exact title; matched the track to associated full LP %s",
-                                album_title,
-                            )
-                            return release, None, genre
-                    raise
+                            continue
+                        logger.info(
+                            "Loose recording title match: %r -> %r",
+                            title,
+                            loose_title,
+                        )
+                        break
+                    if loose_match is not None:
+                        candidates = loose_match
+                    else:
+                        hint = (
+                            associated_album_hint(artist, title, client)
+                            if should_try_associated_album_hint(title)
+                            else None
+                        )
+                        if hint is not None:
+                            album_title, album_year = hint
+                            try:
+                                release, genre = resolve_title_track_album(
+                                    artist,
+                                    title,
+                                    client,
+                                    catalogue,
+                                    interactive=interactive,
+                                    album_title=album_title,
+                                    year=album_year,
+                                    track_titles=loose_track_titles(title),
+                                )
+                            except NoCatalogueMatch:
+                                pass
+                            else:
+                                logger.warning(
+                                    "Recording search found no exact title; matched the track to associated full LP %s",
+                                    album_title,
+                                )
+                                return release, None, genre
+                        raise
             else:
                 logger.info(
                     "No artist-filtered recording matches; retrying without artist filter"
