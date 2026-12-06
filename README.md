@@ -1144,15 +1144,18 @@ track-yaml-auto-create --file "/path/to/todo.txt" --llm=false
 track-yaml-auto-create --file "/path/to/todo.txt" --force
 ```
 
-`--interactive` displays the proposed path and complete track YAML before each
-creation or `--force` update. Press Enter to confirm or enter `S` to skip. A
-request with any skipped tracks remains in the input file; already approved
-tracks are retained. The option also applies in directory mode. With `--dry-run`,
-the command previews changes without prompting.
+`--interactive` asks before each request or album lookup. Press Enter to proceed
+or enter `S` to skip the lookup; skipped requests remain in the input file.
+It then displays the proposed path and complete track YAML before each creation
+or `--force` update and asks for confirmation again. A request with any skipped
+tracks remains in the input file; already approved tracks are retained. The
+option also applies in directory mode. With `--dry-run`, lookup confirmation
+still applies, but previews do not require creation confirmation.
 
 Progress is displayed throughout the run: track counts show creations, skips,
 updates and previews, while failures, processed items and remaining items count
-request lines or directory-mode albums. Remaining includes items beyond `--count`.
+request lines or directory-mode albums. Skipped lookups are counted separately.
+Remaining includes items beyond `--count`.
 
 After updating the package, regenerate script symlinks with
 `mediascripts --create-script-symlinks`. Remove any previously created

@@ -219,7 +219,7 @@ def test_interactive_album_confirms_each_track_and_retains_skipped_request(
     source = tmp_path / "todo.txt"
     source.write_text("Artist - Album (album)\n")
     install_lookup(monkeypatch, release)
-    prompt = MagicMock(side_effect=["invalid", "", "S"])
+    prompt = MagicMock(side_effect=["", "invalid", "", "S"])
     monkeypatch.setattr("builtins.input", prompt)
     destination = tmp_path / "Music"
 
@@ -234,7 +234,114 @@ def test_interactive_album_confirms_each_track_and_retains_skipped_request(
     assert first.read_text() in output
     assert "title: Second" in output
     assert "Please press ENTER or enter S." in output
-    assert prompt.call_count == 3
+    assert prompt.call_count == 4
+
+
+def test_interactive_skip_lookup_retains_request_without_provider_calls(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    source = tmp_path / "todo.txt"
+    source.write_text("Artist - Track\n")
+    client = MagicMock()
+    monkeypatch.setattr(populate, "get_client", client)
+    request = MagicMock()
+    monkeypatch.setattr(populate, "resolve_request", request)
+    prompt = MagicMock(side_effect=["invalid", "S"])
+    monkeypatch.setattr("builtins.input", prompt)
+
+    assert populate.main_loop(source, tmp_path / "Music", interactive=True)
+    client.assert_not_called()
+    request.assert_not_called()
+    assert source.read_text() == "Artist - Track\n"
+    assert not (tmp_path / "Music").exists()
+    assert prompt.call_count == 2
+    output = capsys.readouterr().out
+    assert "Request lookup: Artist - Track" in output
+    assert "Please press ENTER or enter S." in output
+    assert "processed=1 remaining=0 lookup_skipped=1" in output
+
+
+def test_interactive_skip_lookup_then_confirm_lookup_and_creation(
+    tmp_path: Path,
+    release: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = tmp_path / "todo.txt"
+    source.write_text("Skip this\nArtist - Album\n")
+    client, network = install_lookup(monkeypatch, release)
+    prompt = MagicMock(side_effect=["s", "", "", ""])
+    monkeypatch.setattr("builtins.input", prompt)
+
+    assert populate.main_loop(
+        source, tmp_path / "Music", interactive=True, sleep_between_files=0
+    )
+    assert source.read_text() == "Skip this\n"
+    assert len(list((tmp_path / "Music").rglob("*.yml"))) == 2
+    assert client.chat.completions.create.call_count == 2
+    assert network.call_count == 2
+    assert ["lookup" in call.args[0] for call in prompt.call_args_list] == [
+        True,
+        True,
+        False,
+        False,
+    ]
+
+
+def test_interactive_directory_skip_lookup_makes_no_provider_calls(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    album = tmp_path / "Artist/Album [1995]"
+    album.mkdir(parents=True)
+    client = MagicMock()
+    monkeypatch.setattr(populate, "get_client", client)
+    resolver = MagicMock()
+    monkeypatch.setattr(populate, "resolve_album", resolver)
+    monkeypatch.setattr("builtins.input", MagicMock(return_value="s"))
+
+    assert populate.directory_loop(album, interactive=True)
+    client.assert_not_called()
+    resolver.assert_not_called()
+    assert not list(album.iterdir())
+    output = capsys.readouterr().out
+    assert f"Album lookup: Artist - Album [1995] ({album})" in output
+    assert "processed=1 remaining=0 lookup_skipped=1" in output
+
+
+def test_interactive_dry_run_prompts_for_lookup_only(
+    tmp_path: Path,
+    release: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = tmp_path / "todo.txt"
+    source.write_text("Artist - Album\n")
+    install_lookup(monkeypatch, release)
+    prompt = MagicMock(return_value="")
+    monkeypatch.setattr("builtins.input", prompt)
+
+    assert populate.main_loop(
+        source, tmp_path / "Music", dry_run=True, interactive=True
+    )
+    prompt.assert_called_once_with("Press ENTER to confirm lookup, press 'S' to skip: ")
+    assert source.read_text() == "Artist - Album\n"
+    assert not (tmp_path / "Music").exists()
+
+
+def test_interactive_lookup_disabled_does_not_prompt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "todo.txt"
+    source.write_text("Artist - Album\n")
+    prompt = MagicMock()
+    monkeypatch.setattr("builtins.input", prompt)
+
+    assert populate.main_loop(
+        source, tmp_path / "Music", llm_enabled=False, interactive=True
+    )
+    prompt.assert_not_called()
 
 
 def test_request_progress_tracks_partial_album_failure_and_limit(
@@ -251,7 +358,7 @@ def test_request_progress_tracks_partial_album_failure_and_limit(
         "resolve_request",
         MagicMock(side_effect=[(release, None, "Classic Rock"), ValueError("bad")]),
     )
-    monkeypatch.setattr("builtins.input", MagicMock(side_effect=["", "s"]))
+    monkeypatch.setattr("builtins.input", MagicMock(side_effect=["", "", "s", ""]))
 
     assert not populate.main_loop(
         source, tmp_path / "Music", interactive=True, count=2, sleep_between_files=0
@@ -310,7 +417,7 @@ def test_interactive_directory_mode_skips_selected_track(
     album = tmp_path / "Artist/Album [1995]"
     album.mkdir(parents=True)
     install_directory_lookup(monkeypatch, release)
-    monkeypatch.setattr("builtins.input", MagicMock(side_effect=["s", ""]))
+    monkeypatch.setattr("builtins.input", MagicMock(side_effect=["", "s", ""]))
 
     assert populate.directory_loop(album, interactive=True)
     assert not (album / "01 - First.yml").exists()

@@ -1430,15 +1430,24 @@ class BatchProgress:
         self.processed = 0
         self.updated = 0
         self.previewed = 0
+        self.lookups_skipped = 0
 
     def display(self) -> None:
         print(
             f"Progress: tracks created={self.created} skipped={self.skipped} "
             f"updated={self.updated} previewed={self.previewed}; "
             f"{self.unit} failed={self.failed} processed={self.processed} "
-            f"remaining={self.total - self.processed}",
+            f"remaining={self.total - self.processed} lookup_skipped={self.lookups_skipped}",
             flush=True,
         )
+
+
+def confirm_interactive(prompt: str) -> bool:
+    while True:
+        response = input(prompt).strip().lower()
+        if response in {"", "s"}:
+            return response == ""
+        print("Please press ENTER or enter S.")
 
 
 def directory_loop(
@@ -1487,6 +1496,14 @@ def directory_loop(
                     "[%s] Lookup disabled: %s - %s [%d]", album, artist, title, year
                 )
                 continue
+            if interactive:
+                print(f"Album lookup: {artist} - {title} [{year}] ({album})")
+                if not confirm_interactive(
+                    "Press ENTER to confirm lookup, press 'S' to skip: "
+                ):
+                    logger.info("[%s] Lookup skipped by request", album)
+                    progress.lookups_skipped += 1
+                    continue
             if index:
                 time.sleep(sleep_between_files)
             if client is None:
@@ -1729,14 +1746,7 @@ def save_tracks(
             continue
         if interactive:
             print(f"Proposed path: {path}\nProposed track YAML:\n{content}")
-            while True:
-                response = (
-                    input("Press ENTER to confirm, press 'S' to skip: ").strip().lower()
-                )
-                if response in {"", "s"}:
-                    break
-                print("Please press ENTER or enter S.")
-            if response == "s":
+            if not confirm_interactive("Press ENTER to confirm, press 'S' to skip: "):
                 logger.info("Skipped track YAML by request: %s", path)
                 skipped += 1
                 if progress is not None:
@@ -1939,12 +1949,25 @@ def main_loop(
             progress.processed += 1
             progress.display()
             continue
-        if processed:
+        processed += 1
+        if interactive:
+            print(f"Request lookup: {text}")
+            if not confirm_interactive(
+                "Press ENTER to confirm lookup, press 'S' to skip: "
+            ):
+                logger.info(
+                    "[%s:%d] Lookup skipped; request retained", specific_file, number
+                )
+                deferred += 1
+                progress.lookups_skipped += 1
+                progress.processed += 1
+                progress.display()
+                continue
+        if processed > 1:
             logger.info(
                 "Waiting %d second(s) before next input line", sleep_between_files
             )
             time.sleep(sleep_between_files)
-        processed += 1
         logger.info("[%s:%d] Resolving: %s", specific_file, number, text)
         line_started = time.perf_counter()
         request_confirmed = True
