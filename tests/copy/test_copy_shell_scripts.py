@@ -9,8 +9,7 @@ import pytest
 
 from mediascripts import main as scripts_main
 
-
-SHELL_DIR = Path(__file__).parents[1] / "src" / "mediascripts" / "shell"
+SHELL_DIR = Path(__file__).parents[2] / "src" / "mediascripts" / "shell"
 SCRIPTS = sorted(SHELL_DIR.glob("copy_*.sh"))
 SCRIPT_NAMES = {
     f"copy_{kind}_files.sh"
@@ -28,9 +27,12 @@ def test_expected_copy_scripts_are_installed() -> None:
 
 
 def test_create_script_symlinks_uses_new_command_names(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(scripts_main.importlib.metadata, "entry_points", no_entry_points)
+    monkeypatch.setattr(
+        scripts_main.importlib.metadata, "entry_points", no_entry_points
+    )
     scripts_main.create_script_symlinks(tmp_path)
     for script in SCRIPTS:
         link = tmp_path / script.stem.replace("_", "-")
@@ -40,14 +42,17 @@ def test_create_script_symlinks_uses_new_command_names(
 
 
 def test_generated_symlink_executes_with_shared_helper(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     command = bin_dir / "copy-medialib"
     command.write_text('#!/bin/bash\nprintf "%s\\0" "$@"\n', encoding="utf-8")
     command.chmod(0o755)
-    monkeypatch.setattr(scripts_main.importlib.metadata, "entry_points", no_entry_points)
+    monkeypatch.setattr(
+        scripts_main.importlib.metadata, "entry_points", no_entry_points
+    )
     scripts_main.create_script_symlinks(tmp_path)
     env = {
         **os.environ,
@@ -58,7 +63,9 @@ def test_generated_symlink_executes_with_shared_helper(
     }
     result = subprocess.run(
         [str(tmp_path / "copy-media-files"), "LoCaL", "--dry-run"],
-        env=env, capture_output=True, check=True,
+        env=env,
+        capture_output=True,
+        check=True,
     )
     args = result.stdout.decode().split("\0")[:-1]
     assert args[args.index("--dst-path") + 1] == f"{tmp_path / 'local' / 'data'}/"
@@ -86,10 +93,17 @@ def test_copy_failure_is_propagated(tmp_path: Path) -> None:
 @pytest.mark.parametrize("collection", ["demo", "local", "DEMO", "LoCaL", "Archive_2"])
 @pytest.mark.parametrize(
     "keywords, expected",
-    [("", []), ("\nFirst Artist\n\nSecond Artist\n", ["First Artist", "Second Artist"])],
+    [
+        ("", []),
+        ("\nFirst Artist\n\nSecond Artist\n", ["First Artist", "Second Artist"]),
+    ],
 )
 def test_copy_scripts_forward_exclusions(
-    tmp_path: Path, script: Path, keywords: str, expected: list[str], collection: str,
+    tmp_path: Path,
+    script: Path,
+    keywords: str,
+    expected: list[str],
+    collection: str,
 ) -> None:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -107,13 +121,18 @@ def test_copy_scripts_forward_exclusions(
     }
 
     result = subprocess.run(
-        ["bash", str(script), collection, "--dry-run"], env=env, capture_output=True, check=True,
+        ["bash", str(script), collection, "--dry-run"],
+        env=env,
+        capture_output=True,
+        check=True,
     )
     args = result.stdout.decode().split("\0")[:-1]
     index = args.index("--exclude-keywords")
-    assert args[index + 1:] == [*expected, "--diff", "--dry-run"]
+    assert args[index + 1 :] == [*expected, "--diff", "--dry-run"]
     destination = collection.lower()
-    assert args[args.index("--src-paths") + 1] == str(tmp_path / "active source" / "data" / "Music")
+    assert args[args.index("--src-paths") + 1] == str(
+        tmp_path / "active source" / "data" / "Music"
+    )
     assert args[args.index("--dst-path") + 1] == f"{tmp_path / destination / 'data'}/"
     includes = {
         "album_yaml": ["album.yml"],
@@ -124,17 +143,27 @@ def test_copy_scripts_forward_exclusions(
     }
     kind = script.name.removeprefix("copy_").removesuffix("_files.sh")
     include_index = args.index("--include-filenames")
-    assert args[include_index + 1:args.index("--dir-copy-mode")] == includes[kind]
+    assert args[include_index + 1 : args.index("--dir-copy-mode")] == includes[kind]
     assert ("--overwrite-existing" in args) == (kind != "media")
 
 
 @pytest.mark.parametrize("script", SCRIPTS, ids=lambda path: path.name)
 def test_copy_scripts_require_exclusion_variable(tmp_path: Path, script: Path) -> None:
-    env = {key: value for key, value in os.environ.items() if key != "COPY_MEDIALIB_EXCLUDE_KEYWORDS"}
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if key != "COPY_MEDIALIB_EXCLUDE_KEYWORDS"
+    }
     env["MOONGAS_COLLECTION_LOCAL"] = str(tmp_path / "local")
     env["MOONGAS_COLLECTION_DEMO"] = str(tmp_path / "demo")
     env["MOONGAS_COLLECTION_ROOTDIR"] = str(tmp_path / "source")
-    result = subprocess.run(["bash", str(script), "demo"], env=env, capture_output=True, text=True, check=False)
+    result = subprocess.run(
+        ["bash", str(script), "demo"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
     assert result.returncode != 0
     assert "COPY_MEDIALIB_EXCLUDE_KEYWORDS: unbound variable" in result.stderr
 
@@ -142,7 +171,9 @@ def test_copy_scripts_require_exclusion_variable(tmp_path: Path, script: Path) -
 @pytest.mark.parametrize("script", SCRIPTS, ids=lambda path: path.name)
 @pytest.mark.parametrize("root", [None, ""])
 def test_copy_scripts_require_active_source(
-    tmp_path: Path, script: Path, root: str | None,
+    tmp_path: Path,
+    script: Path,
+    root: str | None,
 ) -> None:
     env = {
         **os.environ,
@@ -154,7 +185,9 @@ def test_copy_scripts_require_active_source(
         env.pop("MOONGAS_COLLECTION_ROOTDIR", None)
     else:
         env["MOONGAS_COLLECTION_ROOTDIR"] = root
-    result = subprocess.run([str(script), "demo", "--delete"], env=env, capture_output=True, text=True)
+    result = subprocess.run(
+        [str(script), "demo", "--delete"], env=env, capture_output=True, text=True
+    )
     assert result.returncode != 0
     assert "MOONGAS_COLLECTION_ROOTDIR must be set" in result.stderr
     assert not (tmp_path / "local").exists()
@@ -165,7 +198,10 @@ def test_copy_scripts_require_active_source(
 @pytest.mark.parametrize("value", [None, ""])
 @pytest.mark.parametrize("collection", ["DEMO", "LoCaL", "Archive_2"])
 def test_copy_scripts_require_destination(
-    tmp_path: Path, script: Path, value: str | None, collection: str,
+    tmp_path: Path,
+    script: Path,
+    value: str | None,
+    collection: str,
 ) -> None:
     destination_var = f"MOONGAS_COLLECTION_{collection.upper()}"
     env = {
@@ -177,15 +213,21 @@ def test_copy_scripts_require_destination(
         env.pop(destination_var, None)
     else:
         env[destination_var] = value
-    result = subprocess.run([str(script), collection], env=env, capture_output=True, text=True)
+    result = subprocess.run(
+        [str(script), collection], env=env, capture_output=True, text=True
+    )
     assert result.returncode != 0
     assert f"{destination_var} must be set" in result.stderr
 
 
 @pytest.mark.parametrize("script", SCRIPTS, ids=lambda path: path.name)
-@pytest.mark.parametrize("collection", [None, "", "--dry-run", "invalid-name", "test name", "../local"])
+@pytest.mark.parametrize(
+    "collection", [None, "", "--dry-run", "invalid-name", "test name", "../local"]
+)
 def test_copy_scripts_reject_missing_or_invalid_collection(
-    tmp_path: Path, script: Path, collection: str | None,
+    tmp_path: Path,
+    script: Path,
+    collection: str | None,
 ) -> None:
     env = {
         **os.environ,
@@ -195,7 +237,9 @@ def test_copy_scripts_reject_missing_or_invalid_collection(
     args = [str(script)] if collection is None else [str(script), collection]
     result = subprocess.run(args, env=env, capture_output=True, text=True)
     assert result.returncode != 0
-    assert ("Usage:" if collection is None else "Invalid collection name") in result.stderr
+    assert (
+        "Usage:" if collection is None else "Invalid collection name"
+    ) in result.stderr
 
 
 @pytest.fixture
@@ -225,7 +269,11 @@ def copy_command_path(tmp_path: Path) -> str:
 )
 @pytest.mark.parametrize("destination", ["local", "demo"])
 def test_copy_scripts_exclude_matching_files(
-    tmp_path: Path, copy_command_path: str, script: str, filename: str, destination: str,
+    tmp_path: Path,
+    copy_command_path: str,
+    script: str,
+    filename: str,
+    destination: str,
 ) -> None:
     source = "active"
     for artist in ("Excluded Artist", "Other Blocked", "Included Artist"):
@@ -241,9 +289,16 @@ def test_copy_scripts_exclude_matching_files(
         "COPY_MEDIALIB_EXCLUDE_KEYWORDS": "Excluded Artist\nOther Blocked",
     }
 
-    subprocess.run(["bash", str(SHELL_DIR / script), destination], env=env, capture_output=True, check=True)
+    subprocess.run(
+        ["bash", str(SHELL_DIR / script), destination],
+        env=env,
+        capture_output=True,
+        check=True,
+    )
     destination_music = tmp_path / destination / "data" / "Music"
-    assert (destination_music / "Included Artist" / "Album" / filename).read_text() == "test data"
+    assert (
+        destination_music / "Included Artist" / "Album" / filename
+    ).read_text() == "test data"
     assert not (destination_music / "Excluded Artist" / "Album" / filename).exists()
     assert not (destination_music / "Other Blocked" / "Album" / filename).exists()
 
@@ -252,7 +307,11 @@ def test_copy_scripts_exclude_matching_files(
 @pytest.mark.parametrize("symlink_source", [False, True])
 @pytest.mark.parametrize("target", ["demo", "local"])
 def test_copy_all_yaml_wrapper_deletes_only_unexcluded_orphans(
-    tmp_path: Path, copy_command_path: str, keywords: str, symlink_source: bool, target: str,
+    tmp_path: Path,
+    copy_command_path: str,
+    keywords: str,
+    symlink_source: bool,
+    target: str,
 ) -> None:
     source = tmp_path / "active" / "data" / "Music"
     destination = tmp_path / target / "data" / "Music"
@@ -283,7 +342,11 @@ def test_copy_all_yaml_wrapper_deletes_only_unexcluded_orphans(
     command = [str(SHELL_DIR / "copy_all_yaml_files.sh"), target, "--delete", "-q"]
 
     preview = subprocess.run(
-        [*command, "--dry-run"], env=env, capture_output=True, text=True, check=True,
+        [*command, "--dry-run"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
     )
     assert f"Would delete: {orphan}" in preview.stderr
     assert orphan.exists()

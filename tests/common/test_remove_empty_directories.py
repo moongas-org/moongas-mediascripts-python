@@ -4,7 +4,10 @@ from pathlib import Path
 
 import pytest
 
-SCRIPT = Path(__file__).resolve().parents[1] / "src/mediascripts/shell/remove_empty_directories.sh"
+SCRIPT = (
+    Path(__file__).resolve().parents[2]
+    / "src/mediascripts/shell/remove_empty_directories.sh"
+)
 
 
 def run_script(root: Path | None, cwd: Path) -> subprocess.CompletedProcess[str]:
@@ -13,11 +16,17 @@ def run_script(root: Path | None, cwd: Path) -> subprocess.CompletedProcess[str]
     if root is not None:
         env["MOONGAS_COLLECTION_ROOTDIR"] = str(root)
     return subprocess.run(
-        ["bash", str(SCRIPT)], cwd=cwd, env=env, capture_output=True, text=True,
+        ["bash", str(SCRIPT)],
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        text=True,
     )
 
 
-def test_removes_nested_empty_directories_but_preserves_files_and_data_root(tmp_path: Path) -> None:
+def test_removes_nested_empty_directories_but_preserves_files_and_data_root(
+    tmp_path: Path,
+) -> None:
     root = tmp_path / "collection with spaces"
     data = root / "data"
     empty = data / "Artist" / "Album [2000]" / "nested"
@@ -68,7 +77,9 @@ def test_follows_library_and_data_links_but_keeps_links(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("configured", [False, True])
-def test_invalid_root_fails_without_falling_back_to_cwd(tmp_path: Path, configured: bool) -> None:
+def test_invalid_root_fails_without_falling_back_to_cwd(
+    tmp_path: Path, configured: bool
+) -> None:
     empty = tmp_path / "keep"
     empty.mkdir()
     result = run_script(tmp_path if configured else None, tmp_path)

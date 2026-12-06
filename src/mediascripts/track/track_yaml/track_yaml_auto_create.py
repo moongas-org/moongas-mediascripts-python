@@ -1249,6 +1249,50 @@ def local_album_year(album: Path) -> int | None:
     return None
 
 
+def common_track_album_artist(release: Mapping[str, object]) -> str:
+    media = mapping_list(release.get("media"), "release media")
+    if not media:
+        raise ValueError("Release has no media")
+
+    common_names: list[str] | None = None
+    for medium in media:
+        entries = mapping_list(medium.get("tracks"), "medium tracks")
+        for entry in entries:
+            recording = entry.get("recording")
+            credits = entry.get("artist-credit")
+            if not is_list(credits) and is_mapping(recording):
+                credits = recording.get("artist-credit")
+            names: list[str] = []
+            if is_list(credits):
+                for credit in credits:
+                    if not is_mapping(credit):
+                        continue
+                    name = credit.get("name")
+                    if isinstance(name, str) and name.strip():
+                        names.append(directory_name_key(name.strip()))
+            if common_names is None:
+                common_names = names
+            else:
+                common_names = [name for name in common_names if name in names]
+
+    if not common_names:
+        return artist_credit(release.get("artist-credit"))
+
+    by_key: dict[str, str] = {}
+    for credit in mapping_list(release.get("artist-credit"), "artist-credit"):
+        name = credit.get("name")
+        if not isinstance(name, str) or not name.strip():
+            artist = credit.get("artist")
+            name = text_field(artist, "name") if is_mapping(artist) else ""
+        if name.strip():
+            by_key[directory_name_key(name.strip())] = name.strip()
+
+    for common_name in common_names:
+        if common_name in by_key:
+            return by_key[common_name]
+    return artist_credit(release.get("artist-credit"))
+
+
 def prepare_tracks(
     release: Mapping[str, object],
     recording_id: str | None,
@@ -1262,9 +1306,7 @@ def prepare_tracks(
 ) -> list[tuple[Path, dict[str, object]]]:
     album = album_title if album_title is not None else text_field(release, "title")
     albumartist = (
-        album_artist
-        if album_artist is not None
-        else artist_credit(release.get("artist-credit"))
+        album_artist if album_artist is not None else common_track_album_artist(release)
     )
     year = album_year if album_year is not None else year_from_date(release.get("date"))
     if year is None:

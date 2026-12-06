@@ -5,8 +5,12 @@ from pathlib import Path
 import pytest
 
 from mediascripts.lyrics.lyrics_text import lyrics_text_auto_populate as combined
-from mediascripts.lyrics.lyrics_text import lyrics_text_auto_populate_from_media as transcription
-from mediascripts.lyrics.lyrics_text import lyrics_text_auto_populate_from_lrclib as lrclib
+from mediascripts.lyrics.lyrics_text import (
+    lyrics_text_auto_populate_from_media as transcription,
+)
+from mediascripts.lyrics.lyrics_text import (
+    lyrics_text_auto_populate_from_lrclib as lrclib,
+)
 
 
 class Segment:
@@ -20,7 +24,10 @@ class Model:
         self.transcribed: list[tuple[str, str]] = []
 
     def transcribe(
-        self, audio: str, *, language: str,
+        self,
+        audio: str,
+        *,
+        language: str,
     ) -> tuple[Iterable[Segment], object]:
         self.transcribed.append((audio, language))
         return iter([Segment("Fallback lyrics")]), object()
@@ -65,7 +72,8 @@ def setup_lrclib(
 
 
 def test_saves_lrclib_result_without_loading_transcription(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     track = make_track(tmp_path)
     events: list[str] = []
@@ -76,6 +84,7 @@ def test_saves_lrclib_result_without_loading_transcription(
         return lrclib.STATUS_SAVED
 
     setup_lrclib(monkeypatch, lookup)
+
     def unexpected_model(*args: object) -> None:
         pytest.fail("A successful LRCLIB result must not load a model")
 
@@ -124,20 +133,28 @@ def test_falls_back_to_media_after_lrclib_does_not_find_lyrics(
     monkeypatch.setattr(combined, "load_transcription_model", load_model)
     monkeypatch.setattr(combined.media_transcription, "process_track", transcribe)
 
-    assert combined.main_loop(
-        specific_file=track, model_name="medium", language="fr", device="cpu",
-    ) == 0
+    assert (
+        combined.main_loop(
+            specific_file=track,
+            model_name="medium",
+            language="fr",
+            device="cpu",
+        )
+        == 0
+    )
     assert events == ["lrclib", "load-model", "media"]
     assert model.transcribed == []
 
 
 def test_cached_not_found_skips_lrclib_but_still_tries_media(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     track = make_track(tmp_path)
     key = str(track.resolve())
     cache = {key: {"status": lrclib.STATUS_NOT_FOUND}}
     monkeypatch.setattr(combined.lrclib, "load_lookup_cache", lambda: cache)
+
     def unexpected_lookup(path: Path) -> None:
         pytest.fail("Cached not-found result should skip LRCLIB")
 
@@ -145,6 +162,7 @@ def test_cached_not_found_skips_lrclib_but_still_tries_media(
     monkeypatch.setattr(combined.lrclib, "save_lookup_cache", save_cache)
     monkeypatch.setattr(combined.random, "shuffle", keep_order)
     model = Model()
+
     def existing_model(*args: object) -> Model:
         return model
 
@@ -157,7 +175,8 @@ def test_cached_not_found_skips_lrclib_but_still_tries_media(
 
 
 def test_fallback_transcription_uses_artist_language(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     artist = tmp_path / "Artist"
     track = make_track(artist / "Album [2000]")
@@ -168,6 +187,7 @@ def test_fallback_transcription_uses_artist_language(
     )
     setup_lrclib(monkeypatch, lookup_miss)
     model = Model()
+
     def existing_model(*args: object) -> Model:
         return model
 
@@ -177,7 +197,8 @@ def test_fallback_transcription_uses_artist_language(
 
 
 def test_transcription_failure_is_reported_after_lrclib_miss(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     track = make_track(tmp_path)
     setup_lrclib(monkeypatch, lookup_miss)
@@ -191,7 +212,8 @@ def test_transcription_failure_is_reported_after_lrclib_miss(
 
 
 def test_cli_accepts_the_union_of_lookup_and_transcription_options(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     track = make_track(tmp_path)
     captured: dict[str, object] = {}
@@ -201,12 +223,27 @@ def test_cli_accepts_the_union_of_lookup_and_transcription_options(
         return 0
 
     monkeypatch.setattr(combined, "main_loop", main_loop)
-    monkeypatch.setattr(sys, "argv", [
-        "lyrics-text-auto-populate", "--file", str(track),
-        "--sleep", "0.25", "--backoff", "0.75", "--lookup=false", "--transcribe=true",
-        "--retry-not-found", "--model", "medium", "--language", "fr",
-        "--cpu",
-    ])
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "lyrics-text-auto-populate",
+            "--file",
+            str(track),
+            "--sleep",
+            "0.25",
+            "--backoff",
+            "0.75",
+            "--lookup=false",
+            "--transcribe=true",
+            "--retry-not-found",
+            "--model",
+            "medium",
+            "--language",
+            "fr",
+            "--cpu",
+        ],
+    )
     assert combined.main() == 0
     assert captured == {
         "sleep_between_requests": 0.25,
@@ -227,7 +264,7 @@ def test_cli_entry_point_is_registered() -> None:
 
     from mediascripts import console
 
-    project_file = Path(__file__).parents[1] / "pyproject.toml"
+    project_file = Path(__file__).parents[3] / "pyproject.toml"
     config = tomllib.loads(project_file.read_text(encoding="utf-8"))
     assert config["project"]["scripts"]["lyrics-text-auto-populate"] == (
         "mediascripts.console:lyrics_text_auto_populate"

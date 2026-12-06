@@ -546,7 +546,7 @@ def test_cli_error_tracebacks_are_optional(
 def test_console_script_is_registered() -> None:
     from mediascripts import console
 
-    config = tomllib.loads((Path(__file__).parents[1] / "pyproject.toml").read_text())
+    config = tomllib.loads((Path(__file__).parents[3] / "pyproject.toml").read_text())
     assert config["project"]["scripts"]["lyrics-text-auto-populate-from-media"] == (
         "mediascripts.console:lyrics_text_auto_populate_from_media"
     )

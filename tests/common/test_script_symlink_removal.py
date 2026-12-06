@@ -8,15 +8,16 @@ import pytest
 
 from mediascripts import main as scripts_main
 
-
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def no_entry_points(**_kwargs: object) -> list[EntryPoint]:
     return []
 
 
-def test_remove_script_symlinks_only_removes_unprotected_file_links(tmp_path: Path) -> None:
+def test_remove_script_symlinks_only_removes_unprotected_file_links(
+    tmp_path: Path,
+) -> None:
     collection = tmp_path / "collection"
     collection.mkdir()
     targets = tmp_path / "targets"
@@ -49,7 +50,11 @@ def test_remove_script_symlinks_only_removes_unprotected_file_links(tmp_path: Pa
     env = {**os.environ, "PYTHONPATH": str(ROOT / "src")}
     result = subprocess.run(
         [sys.executable, "-m", "mediascripts", "--remove-script-symlinks"],
-        cwd=collection, env=env, capture_output=True, text=True, check=True,
+        cwd=collection,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
     )
 
     for name in ("file-link", "file-link-chain", ".hidden"):
@@ -73,14 +78,19 @@ def test_removal_rejects_conflicting_options(tmp_path: Path, other: str) -> None
     env = {**os.environ, "PYTHONPATH": str(ROOT / "src")}
     result = subprocess.run(
         [sys.executable, "-m", "mediascripts", "--remove-script-symlinks", other],
-        cwd=tmp_path, env=env, capture_output=True, text=True,
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
     )
     assert result.returncode == 2
     assert "cannot be combined" in result.stderr
     assert link.is_symlink()
 
 
-def test_removal_propagates_unlink_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_removal_propagates_unlink_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     target = tmp_path / "file"
     target.touch()
     (tmp_path / "link").symlink_to(target)
@@ -101,12 +111,15 @@ def test_shell_manifest_matches_source_scripts() -> None:
 
 
 def test_create_script_symlinks_ignores_stale_installed_scripts(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     package_dir = tmp_path / "package"
     shell_dir = package_dir / "shell"
     shell_dir.mkdir(parents=True)
-    (shell_dir / "scripts.txt").write_text("copy_album_yaml_files.sh\n", encoding="utf-8")
+    (shell_dir / "scripts.txt").write_text(
+        "copy_album_yaml_files.sh\n", encoding="utf-8"
+    )
     current = shell_dir / "copy_album_yaml_files.sh"
     current.write_text("#!/bin/bash\n", encoding="utf-8")
     for name in (
@@ -118,22 +131,29 @@ def test_create_script_symlinks_ignores_stale_installed_scripts(
     destination = tmp_path / "collection"
     destination.mkdir()
     monkeypatch.setattr(scripts_main, "__file__", str(package_dir / "main.py"))
-    monkeypatch.setattr(scripts_main.importlib.metadata, "entry_points", no_entry_points)
+    monkeypatch.setattr(
+        scripts_main.importlib.metadata, "entry_points", no_entry_points
+    )
 
     scripts_main.create_script_symlinks(destination)
 
     assert (destination / "copy-album-yaml-files").resolve() == current.resolve()
-    assert sorted(path.name for path in destination.iterdir()) == ["copy-album-yaml-files"]
+    assert sorted(path.name for path in destination.iterdir()) == [
+        "copy-album-yaml-files"
+    ]
 
 
 def test_create_script_symlinks_reports_missing_manifest_entry(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     package_dir = tmp_path / "package"
     shell_dir = package_dir / "shell"
     shell_dir.mkdir(parents=True)
     (shell_dir / "scripts.txt").write_text("missing.sh\n", encoding="utf-8")
     monkeypatch.setattr(scripts_main, "__file__", str(package_dir / "main.py"))
-    monkeypatch.setattr(scripts_main.importlib.metadata, "entry_points", no_entry_points)
+    monkeypatch.setattr(
+        scripts_main.importlib.metadata, "entry_points", no_entry_points
+    )
     with pytest.raises(FileNotFoundError, match="missing.sh"):
         scripts_main.create_script_symlinks(tmp_path)

@@ -589,6 +589,54 @@ def test_lyric_style_request_uses_associated_album_and_loose_track_title(
     assert source.read_text() == ""
 
 
+def test_butter_albumartist_is_primary_artist_on_every_track() -> None:
+    release: dict[str, object] = {
+        "title": "Butter",
+        "date": "2024-09-27",
+        "artist-credit": [
+            {"name": "Prof", "joinphrase": ", "},
+            {"name": "Baby Tate", "joinphrase": " & "},
+            {"name": "Ghosttown", "joinphrase": ""},
+        ],
+        "media": [
+            {
+                "position": 1,
+                "track-count": 2,
+                "tracks": [
+                    {
+                        "position": 1,
+                        "title": "Butter",
+                        "recording": {"id": RECORDING_ID},
+                        "artist-credit": [
+                            {"name": "Prof", "joinphrase": ", "},
+                            {"name": "Baby Tate", "joinphrase": " & "},
+                            {"name": "Ghosttown", "joinphrase": ""},
+                        ],
+                    },
+                    {
+                        "position": 2,
+                        "title": "Pain Salesmen",
+                        "recording": {"id": OTHER_ID},
+                        "artist-credit": [
+                            {"name": "Prof", "joinphrase": " & "},
+                            {"name": "Ren", "joinphrase": ""},
+                        ],
+                    },
+                ],
+            }
+        ],
+    }
+
+    tracks = populate.prepare_tracks(release, None, Path("/tmp/Music"))
+
+    assert [data["albumartist"] for _, data in tracks] == [
+        "Prof",
+        "Prof",
+    ]
+    assert tracks[0][1]["artist"] == "Prof, Baby Tate & Ghosttown"
+    assert tracks[1][1]["artist"] == "Prof & Ren"
+
+
 def test_known_ne_yo_release_id_resolves_so_sick(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

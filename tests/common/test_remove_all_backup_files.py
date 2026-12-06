@@ -2,7 +2,7 @@ import subprocess
 from pathlib import Path
 
 SCRIPT = (
-    Path(__file__).resolve().parents[1]
+    Path(__file__).resolve().parents[2]
     / "src/mediascripts/shell/remove_all_backup_files.sh"
 )
 
