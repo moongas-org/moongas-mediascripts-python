@@ -867,6 +867,25 @@ def resolve_request(
                         break
                     if loose_match is not None:
                         candidates = loose_match
+                        canonical_titles = [
+                            candidate["title"]
+                            for candidate in loose_match
+                            if isinstance(candidate.get("title"), str)
+                            and any(
+                                directory_name_key(str(candidate["title"]))
+                                == directory_name_key(loose_title)
+                                for loose_title in loose_track_titles(title)
+                            )
+                        ]
+                        if canonical_titles:
+                            original_title = title
+                            title = canonical_titles[0]
+                            intent["title"] = title
+                            logger.info(
+                                "Canonicalized loose track title: %r -> %r",
+                                original_title,
+                                title,
+                            )
                     else:
                         hint = (
                             associated_album_hint(artist, title, client)
@@ -974,7 +993,27 @@ def resolve_request(
                 artist, title, client, catalogue, interactive=interactive
             )
         except NoCatalogueMatch:
-            raise error
+            hint = (
+                associated_album_hint(artist, title, client)
+                if should_try_associated_album_hint(title)
+                else None
+            )
+            if hint is None:
+                raise error
+            album_title, album_year = hint
+            try:
+                release, genre = resolve_title_track_album(
+                    artist,
+                    title,
+                    client,
+                    catalogue,
+                    interactive=interactive,
+                    album_title=album_title,
+                    year=album_year,
+                    track_titles=loose_track_titles(title),
+                )
+            except NoCatalogueMatch:
+                raise error
         logger.warning(
             "Track selection was inconclusive; matched the title track to its full LP album"
         )
