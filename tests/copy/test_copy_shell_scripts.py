@@ -148,6 +148,36 @@ def test_copy_scripts_forward_exclusions(
 
 
 @pytest.mark.parametrize("script", SCRIPTS, ids=lambda path: path.name)
+def test_copy_scripts_allow_overwrite_newer_instead_of_existing(
+    tmp_path: Path, script: Path
+) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    command = bin_dir / "copy-medialib"
+    command.write_text('#!/bin/bash\nprintf "%s\\0" "$@"\n', encoding="utf-8")
+    command.chmod(0o755)
+    env = {
+        **os.environ,
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "MOONGAS_COLLECTION_LOCAL": str(tmp_path / "local"),
+        "MOONGAS_COLLECTION_DEMO": str(tmp_path / "demo"),
+        "MOONGAS_COLLECTION_ARCHIVE_2": str(tmp_path / "archive_2"),
+        "MOONGAS_COLLECTION_ROOTDIR": str(tmp_path / "source"),
+        "COPY_MEDIALIB_EXCLUDE_KEYWORDS": "",
+    }
+
+    result = subprocess.run(
+        ["bash", str(script), "demo", "--overwrite-newer"],
+        env=env,
+        capture_output=True,
+        check=True,
+    )
+    args = result.stdout.decode().split("\0")[:-1]
+    assert "--overwrite-newer" in args
+    assert "--overwrite-existing" not in args
+
+
+@pytest.mark.parametrize("script", SCRIPTS, ids=lambda path: path.name)
 def test_copy_scripts_require_exclusion_variable(tmp_path: Path, script: Path) -> None:
     env = {
         key: value

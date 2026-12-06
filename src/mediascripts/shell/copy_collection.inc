@@ -24,6 +24,12 @@ copy_to_collection() {
 
   local -a includes overwrite exclude_keywords
   overwrite=(--overwrite-existing)
+  for option in "$@"; do
+    if [[ $option == --overwrite-newer ]]; then
+      overwrite=()
+      break
+    fi
+  done
   case $kind in
     (album_yaml) includes=(album.yml) ;;
     (all_yaml) includes=('*.yml') ;;

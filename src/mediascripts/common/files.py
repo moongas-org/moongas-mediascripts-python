@@ -33,6 +33,23 @@ def directory_name_key(value: str) -> str:
     return re.sub(r"[\W_]+", " ", value).strip()
 
 
+def exact_existing_directory(parent: Path, name: str) -> Path | None:
+    if not parent.exists():
+        return None
+    expected = directory_name_key(name)
+    matches = [
+        candidate
+        for candidate in sorted(parent.iterdir())
+        if candidate.is_dir() and directory_name_key(candidate.name) == expected
+    ]
+    if len(matches) > 1:
+        raise ValueError(
+            f"Ambiguous exact existing directories for {name!r} under {parent}: "
+            + ", ".join(str(path) for path in matches)
+        )
+    return matches[0] if matches else None
+
+
 def existing_directory(parent: Path, name: str, year: int | None = None) -> Path | None:
     if not parent.exists():
         return None
@@ -52,7 +69,8 @@ def existing_directory(parent: Path, name: str, year: int | None = None) -> Path
                 title = dated.group(1)
         if (
             directory_name_key(title) in expected
-            if expected else title.strip() == sanitized_name
+            if expected
+            else title.strip() == sanitized_name
         ):
             matches.append(candidate)
     if len(matches) > 1:
@@ -66,8 +84,17 @@ def existing_directory(parent: Path, name: str, year: int | None = None) -> Path
     return None
 
 
+def exact_existing_directory_name(parent: Path, name: str) -> str | None:
+    directory = exact_existing_directory(parent, name)
+    return directory.name if directory is not None else None
+
+
 def album_directory(
-    destination: Path, artist: str, album: str, year: int, roots: list[Path] | None = None,
+    destination: Path,
+    artist: str,
+    album: str,
+    year: int,
+    roots: list[Path] | None = None,
 ) -> Path:
     artist_name = path_component(artist)
     album_title = path_component(album)
@@ -75,18 +102,24 @@ def album_directory(
     if not album_pattern.fullmatch(album_name):
         raise ValueError(f"Invalid mediascan album name: {album_name}")
     artist_dirs = [
-        artist_dir for root in (roots if roots is not None else [destination])
+        artist_dir
+        for root in (roots if roots is not None else [destination])
         if (artist_dir := existing_directory(root, artist)) is not None
     ]
     albums = [
-        album_dir for artist_dir in artist_dirs
+        album_dir
+        for artist_dir in artist_dirs
         if (album_dir := existing_directory(artist_dir, album, year)) is not None
     ]
     if len(albums) > 1:
-        raise ValueError(f"Ambiguous existing album directories for {album!r}: {', '.join(map(str, albums))}")
+        raise ValueError(
+            f"Ambiguous existing album directories for {album!r}: {', '.join(map(str, albums))}"
+        )
     if albums:
         return albums[0]
     if len(artist_dirs) > 1:
-        raise ValueError(f"Ambiguous existing artist directories for {artist!r}: {', '.join(map(str, artist_dirs))}")
+        raise ValueError(
+            f"Ambiguous existing artist directories for {artist!r}: {', '.join(map(str, artist_dirs))}"
+        )
     artist_dir = artist_dirs[0] if artist_dirs else destination / artist_name
     return artist_dir / album_name

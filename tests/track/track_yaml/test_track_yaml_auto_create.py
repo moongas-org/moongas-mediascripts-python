@@ -637,6 +637,44 @@ def test_butter_albumartist_is_primary_artist_on_every_track() -> None:
     assert tracks[1][1]["artist"] == "Prof & Ren"
 
 
+def test_request_artist_hint_prefers_exact_existing_directory(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "Red Alert").mkdir()
+    (tmp_path / "Kool DJ Red Alert").mkdir()
+    release: dict[str, object] = {
+        "title": "Dj Red Alert's Propmaster Dancehall Show",
+        "date": "1994-03-29",
+        "artist-credit": [{"name": "Red Alert"}],
+        "media": [
+            {
+                "position": 1,
+                "track-count": 1,
+                "tracks": [
+                    {
+                        "position": 8,
+                        "title": "Papa Props",
+                        "recording": {"id": RECORDING_ID},
+                        "artist-credit": [{"name": "Red Alert"}],
+                    }
+                ],
+            }
+        ],
+    }
+
+    tracks = populate.prepare_tracks(
+        release,
+        RECORDING_ID,
+        tmp_path,
+        roots=[tmp_path],
+        artist_hint="Kool DJ Red Alert",
+    )
+
+    assert tracks[0][1]["artist"] == "Red Alert"
+    assert tracks[0][1]["albumartist"] == "Kool DJ Red Alert"
+    assert tracks[0][0].is_relative_to(tmp_path / "Kool DJ Red Alert")
+
+
 def test_known_ne_yo_release_id_resolves_so_sick(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

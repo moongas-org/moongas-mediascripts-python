@@ -37,6 +37,8 @@ from mediascripts.common.cli.parse_boolean import parse_boolean
 from mediascripts.common.files import (
     album_directory,
     directory_name_key,
+    exact_existing_directory,
+    exact_existing_directory_name,
     existing_directory,
     path_component,
 )
@@ -1293,6 +1295,14 @@ def common_track_album_artist(release: Mapping[str, object]) -> str:
     return artist_credit(release.get("artist-credit"))
 
 
+def artist_hint_from_request(text: str) -> str | None:
+    request = strip_album_marker(
+        re.sub(r"https?://[^\\s]+", "", text, flags=re.IGNORECASE).strip()
+    )
+    parsed = split_artist_title_request(request)
+    return parsed[0] if parsed is not None else None
+
+
 def prepare_tracks(
     release: Mapping[str, object],
     recording_id: str | None,
@@ -1303,10 +1313,23 @@ def prepare_tracks(
     album_year: int | None = None,
     album_title: str | None = None,
     album_artist: str | None = None,
+    artist_hint: str | None = None,
 ) -> list[tuple[Path, dict[str, object]]]:
     album = album_title if album_title is not None else text_field(release, "title")
+    hint_artist = None
+    if artist_hint:
+        for root in roots if roots is not None else [destination]:
+            hint_artist = exact_existing_directory_name(root, artist_hint)
+            if hint_artist != artist_hint:
+                break
     albumartist = (
-        album_artist if album_artist is not None else common_track_album_artist(release)
+        album_artist
+        if album_artist is not None
+        else (
+            hint_artist
+            if hint_artist is not None
+            else common_track_album_artist(release)
+        )
     )
     year = album_year if album_year is not None else year_from_date(release.get("date"))
     if year is None:
@@ -2858,7 +2881,15 @@ def main_loop(
                 )
             else:
                 release, recording_id, genre = resolve_request(text, client, catalogue)
-            prepared = prepare_tracks(release, recording_id, specific_dir, roots)
+            resolved_album_artist = None
+            prepared = prepare_tracks(
+                release,
+                recording_id,
+                specific_dir,
+                roots,
+                album_artist=resolved_album_artist,
+                artist_hint=artist_hint_from_request(text),
+            )
             target = prepared[0][0]
             alternate = target.with_suffix(".yaml")
             force_existing = force and (
