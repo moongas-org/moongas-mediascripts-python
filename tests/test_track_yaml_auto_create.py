@@ -432,6 +432,57 @@ def test_selection_options_skips_recording_candidate_without_releases() -> None:
         )
 
 
+def test_lyric_style_request_uses_associated_album_and_loose_track_title(
+    tmp_path: Path,
+    release: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = tmp_path / "todo.txt"
+    source.write_text("Ne-Yo - So sick of love songs, so tired of tears\n")
+    release["title"] = "In My Own Words"
+    release["date"] = "2006-02-28"
+    release["artist-credit"] = [{"name": "Ne-Yo"}]
+    release["release-group"] = {
+        "primary-type": "Album",
+        "first-release-date": "2006-02-28",
+        "secondary-types": [],
+    }
+    media = cast(list[dict[str, object]], release["media"])
+    tracks = cast(list[dict[str, object]], media[0]["tracks"])
+    tracks[0]["title"] = "So Sick"
+    tracks[0]["artist-credit"] = [{"name": "Ne-Yo"}]
+
+    client = model_client("kind: track\nartist: Ne-Yo\ntitle: So Sick")
+    monkeypatch.setattr(populate, "get_client", lambda: cast(OpenAI, client))
+    monkeypatch.setattr(
+        populate,
+        "associated_album_hint",
+        MagicMock(return_value=("In My Own Words", 2006)),
+    )
+    monkeypatch.setattr(
+        populate,
+        "resolve_title_track_album",
+        MagicMock(return_value=(release, "R&B")),
+    )
+    network = MagicMock(
+        side_effect=[
+            BytesIO(b'{"recordings": []}'),
+            BytesIO(b'{"recordings": []}'),
+        ]
+    )
+    monkeypatch.setattr(catalogue_http, "urlopen", network)
+    monkeypatch.setattr(populate.time, "sleep", MagicMock())
+
+    assert populate.main_loop(source, tmp_path / "Music")
+    assert len(list((tmp_path / "Music").rglob("*.yml"))) == 2
+    assert source.read_text() == ""
+
+
+def test_loose_track_titles_normalizes_lyric_request() -> None:
+    titles = populate.loose_track_titles("So sick of love songs, so tired of tears")
+    assert "So Sick" in titles or "So sick" in titles
+
+
 def test_title_track_album_fallback_requires_track_in_album(
     tmp_path: Path,
     release: dict[str, object],

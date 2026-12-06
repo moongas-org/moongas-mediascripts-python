@@ -533,6 +533,44 @@ class _VisibleTextParser(HTMLParser):
             self.parts.append(text)
 
 
+def loose_track_titles(title: str) -> list[str]:
+    text = re.sub(r"[\[\]{}()]", " ", title)
+    words = re.findall(r"[^\W_]+", text, re.UNICODE)
+    stop = {
+        "of",
+        "on",
+        "in",
+        "the",
+        "to",
+        "for",
+        "with",
+        "and",
+        "a",
+        "an",
+        "songs",
+        "song",
+        "love",
+        "tired",
+        "tears",
+    }
+    canonical: list[str] = []
+    if len(words) >= 2:
+        phrase = " ".join(words)
+        canonical.append(phrase)
+    short = " ".join(word for word in words if word.casefold() not in stop)
+    if short:
+        canonical.append(short)
+    for index in range(len(words)):
+        if words[index].casefold() not in stop:
+            canonical.append(" ".join(words[index : index + 2]))
+    return list(dict.fromkeys(value for value in canonical if value.strip()))
+
+
+def should_try_associated_album_hint(title: str) -> bool:
+    words = re.findall(r"[^\W_]+", re.sub(r"[,;:/\\-]", " ", title), re.UNICODE)
+    return len([word for word in words if len(word) >= 2]) >= 2
+
+
 def associated_album_hint(
     artist: str,
     title: str,
@@ -802,9 +840,38 @@ def resolve_request(
                 logger.info(
                     "No artist-filtered recording matches; retrying by title alone"
                 )
-                candidates = search_candidates(
-                    catalogue, entity, artist, title, without_artist=True
-                )
+                try:
+                    candidates = search_candidates(
+                        catalogue, entity, artist, title, without_artist=True
+                    )
+                except NoCatalogueMatch:
+                    hint = (
+                        associated_album_hint(artist, title, client)
+                        if should_try_associated_album_hint(title)
+                        else None
+                    )
+                    if hint is not None:
+                        album_title, album_year = hint
+                        try:
+                            release, genre = resolve_title_track_album(
+                                artist,
+                                title,
+                                client,
+                                catalogue,
+                                interactive=interactive,
+                                album_title=album_title,
+                                year=album_year,
+                                track_titles=loose_track_titles(title),
+                            )
+                        except NoCatalogueMatch:
+                            pass
+                        else:
+                            logger.warning(
+                                "Recording search found no exact title; matched the track to associated full LP %s",
+                                album_title,
+                            )
+                            return release, None, genre
+                    raise
             else:
                 logger.info(
                     "No artist-filtered recording matches; retrying without artist filter"
@@ -828,7 +895,11 @@ def resolve_request(
                 and directory_name_key(candidate_title) == directory_name_key(title)
                 and candidate.get("releases") is None
             ):
-                hint = associated_album_hint(artist, title, client)
+                hint = (
+                    associated_album_hint(artist, title, client)
+                    if should_try_associated_album_hint(title)
+                    else None
+                )
                 if hint is not None:
                     album_title, album_year = hint
                     try:
@@ -840,6 +911,7 @@ def resolve_request(
                             interactive=interactive,
                             album_title=album_title,
                             year=album_year,
+                            track_titles=loose_track_titles(title),
                         )
                     except NoCatalogueMatch:
                         break
@@ -1529,8 +1601,12 @@ def resolve_title_track_album(
     interactive: bool = False,
     album_title: str | None = None,
     year: int | None = None,
+    track_titles: list[str] | None = None,
 ) -> tuple[dict[str, object], str]:
     associated_album = album_title or title
+    requested_track_titles = list(
+        dict.fromkeys([title, *(track_titles or []), *loose_track_titles(title)])
+    )
     candidates = rank_album_candidates(
         search_candidates(catalogue, "release", artist, associated_album),
         artist,
@@ -1613,8 +1689,11 @@ def resolve_title_track_album(
             if any(
                 is_mapping(track)
                 and isinstance(track.get("title"), str)
-                and directory_name_key(cast(str, track["title"]))
-                == directory_name_key(title)
+                and any(
+                    directory_name_key(cast(str, track["title"]))
+                    == directory_name_key(track_title)
+                    for track_title in requested_track_titles
+                )
                 for track in cast(list[object], medium["tracks"])
             ):
                 found_title_track = True
