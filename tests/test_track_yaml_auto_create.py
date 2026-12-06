@@ -210,6 +210,172 @@ def test_track_request_only_writes_selected_recording(
     assert [path.name for path in destination.rglob("*.yml")] == ["01 - First.yml"]
 
 
+def test_interactive_album_confirms_each_track_and_retains_skipped_request(
+    tmp_path: Path,
+    release: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    source = tmp_path / "todo.txt"
+    source.write_text("Artist - Album (album)\n")
+    install_lookup(monkeypatch, release)
+    prompt = MagicMock(side_effect=["invalid", "", "S"])
+    monkeypatch.setattr("builtins.input", prompt)
+    destination = tmp_path / "Music"
+
+    assert populate.main_loop(source, destination, interactive=True)
+    first = destination / "Artist/Album [1995]/01 - First.yml"
+    second = destination / "Artist/Album [1995]/02 - Second.yml"
+    assert first.is_file()
+    assert not second.exists()
+    assert source.read_text() == "Artist - Album (album)\n"
+    output = capsys.readouterr().out
+    assert str(first) in output and str(second) in output
+    assert first.read_text() in output
+    assert "title: Second" in output
+    assert "Please press ENTER or enter S." in output
+    assert prompt.call_count == 3
+
+
+def test_request_progress_tracks_partial_album_failure_and_limit(
+    tmp_path: Path,
+    release: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    source = tmp_path / "todo.txt"
+    source.write_text("Album\n\nBad request\nUnprocessed\n")
+    monkeypatch.setattr(populate, "get_client", lambda: cast(OpenAI, MagicMock()))
+    monkeypatch.setattr(
+        populate,
+        "resolve_request",
+        MagicMock(side_effect=[(release, None, "Classic Rock"), ValueError("bad")]),
+    )
+    monkeypatch.setattr("builtins.input", MagicMock(side_effect=["", "s"]))
+
+    assert not populate.main_loop(
+        source, tmp_path / "Music", interactive=True, count=2, sleep_between_files=0
+    )
+    output = capsys.readouterr().out
+    assert "requests failed=0 processed=0 remaining=3" in output
+    assert "tracks created=1 skipped=0" in output
+    assert "tracks created=1 skipped=1" in output
+    assert "requests failed=1 processed=2 remaining=1" in output
+    assert source.read_text() == "Album\n\nBad request\nUnprocessed\n"
+
+
+def test_directory_progress_counts_existing_tracks_and_failure(
+    tmp_path: Path,
+    release: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    artist = tmp_path / "Artist"
+    broken = artist / "A broken [1995]"
+    broken.mkdir(parents=True)
+    (broken / "album.yml").write_text("albumData: []\n")
+    album = artist / "Album [1995]"
+    album.mkdir()
+    (album / "01 - First.yml").write_text("trackData: {}\n")
+    install_directory_lookup(monkeypatch, release)
+
+    assert not populate.directory_loop(artist, sleep_between_files=0)
+    output = capsys.readouterr().out
+    assert "albums failed=0 processed=0 remaining=2" in output
+    assert "tracks created=1 skipped=1" in output
+    assert "albums failed=1 processed=2 remaining=0" in output
+
+
+def test_dry_run_progress_counts_previews_without_creations(
+    tmp_path: Path,
+    release: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    source = tmp_path / "todo.txt"
+    source.write_text("Artist - Album\n")
+    install_lookup(monkeypatch, release)
+
+    assert populate.main_loop(source, tmp_path / "Music", dry_run=True)
+    output = capsys.readouterr().out
+    assert "tracks created=0 skipped=0 updated=0 previewed=2" in output
+    assert "requests failed=0 processed=1 remaining=0" in output
+
+
+def test_interactive_directory_mode_skips_selected_track(
+    tmp_path: Path,
+    release: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    album = tmp_path / "Artist/Album [1995]"
+    album.mkdir(parents=True)
+    install_directory_lookup(monkeypatch, release)
+    monkeypatch.setattr("builtins.input", MagicMock(side_effect=["s", ""]))
+
+    assert populate.directory_loop(album, interactive=True)
+    assert not (album / "01 - First.yml").exists()
+    assert (album / "02 - Second.yml").is_file()
+
+
+def test_interactive_confirm_removes_completed_request(
+    tmp_path: Path,
+    release: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = tmp_path / "todo.txt"
+    source.write_text("Artist - Album (album)\n")
+    install_lookup(monkeypatch, release)
+    monkeypatch.setattr("builtins.input", MagicMock(return_value=""))
+
+    assert populate.main_loop(source, tmp_path / "Music", interactive=True)
+    assert source.read_text() == ""
+    assert len(list((tmp_path / "Music").rglob("*.yml"))) == 2
+
+
+def test_interactive_eof_does_not_write_track(
+    tmp_path: Path,
+    release: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tracks = populate.build_tracks(release, RECORDING_ID, "Classic Rock", tmp_path)
+    monkeypatch.setattr("builtins.input", MagicMock(side_effect=EOFError))
+
+    with pytest.raises(EOFError):
+        populate.save_tracks(tracks, tmp_path, interactive=True)
+    assert not tracks[0][0].exists()
+
+
+def test_interactive_force_skip_preserves_existing_file(
+    tmp_path: Path,
+    release: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tracks = populate.build_tracks(release, RECORDING_ID, "Classic Rock", tmp_path)
+    populate.save_tracks(tracks, tmp_path)
+    path = tracks[0][0]
+    original = path.read_text().replace("genre: Classic Rock", "genre: Pop")
+    path.write_text(original)
+    monkeypatch.setattr("builtins.input", MagicMock(return_value="s"))
+
+    assert not populate.save_tracks(tracks, tmp_path, force=True, interactive=True)
+    assert path.read_text() == original
+    assert not path.with_name(path.name + ".bak").exists()
+
+
+def test_interactive_dry_run_does_not_prompt(
+    tmp_path: Path,
+    release: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tracks = populate.build_tracks(release, RECORDING_ID, "Classic Rock", tmp_path)
+    prompt = MagicMock()
+    monkeypatch.setattr("builtins.input", prompt)
+
+    assert populate.save_tracks(tracks, tmp_path, dry_run=True, interactive=True)
+    prompt.assert_not_called()
+    assert not tracks[0][0].exists()
+
+
 @_parametrize("selection", ["option: 1\n", "option: 1\ngenre: invented\n"])
 def test_missing_or_invalid_model_genre_uses_existing_artist_tracks(
     tmp_path: Path,
@@ -1992,6 +2158,7 @@ def test_cli_passes_options(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
             "0",
             "--llm=false",
             "--force",
+            "--interactive",
             "-n",
             "-c",
             "3",
@@ -2007,10 +2174,43 @@ def test_cli_passes_options(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
         True,
         3,
         target_dir=None,
+        interactive=True,
         max_attempts=4,
         retry_delay=2.0,
         max_retry_delay=120.0,
     )
+
+
+def test_cli_passes_interactive_to_directory_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = MagicMock(return_value=True)
+    monkeypatch.setattr(populate, "directory_loop", runner)
+    monkeypatch.setattr(
+        sys, "argv", ["track-yaml-auto-create", "--dir", str(tmp_path), "--interactive"]
+    )
+
+    assert populate.main() == 0
+    assert runner.call_args.kwargs["interactive"] is True
+
+
+def test_cli_reports_interactive_eof(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(populate, "main_loop", MagicMock(side_effect=EOFError))
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "track-yaml-auto-create",
+            "--file",
+            str(tmp_path / "todo.txt"),
+            "--interactive",
+        ],
+    )
+
+    assert populate.main() == 1
+    assert "interactive input ended before confirmation" in caplog.text
 
 
 def test_cli_default_file_uses_collection_root(
@@ -2644,6 +2844,7 @@ def test_main_loop_forwards_retry_options_to_directory_mode(
         False,
         False,
         None,
+        interactive=False,
         max_attempts=7,
         retry_delay=4,
         max_retry_delay=20,
@@ -3011,6 +3212,13 @@ def test_text_scope_is_determined_by_explicit_album_word(
             "track",
             "Track - Artist & Guest",
         ),
+        (
+            "Too Close par Next https://www.shazam.com/track/5878414/too-close?referrer=share",
+            b'<link rel="canonical" href="https://www.shazam.com/song/5878414/too-close">'
+            b'<meta property="og:title" content="Too Close - Next">',
+            "track",
+            "Too Close - Next",
+        ),
     ],
 )
 def test_url_metadata_and_scope(
@@ -3036,6 +3244,7 @@ def test_url_metadata_and_scope(
         "https://www.shazam.com/song/not-a-number",
         "https://user@www.youtube.com/watch?v=vabnZ9-ex7o",
         "file:///etc/passwd",
+        "https://youtu.be/vabnZ9-ex7o https://shazam.com/song/123/track",
     ],
 )
 def test_unsupported_urls_are_rejected_without_fetch(
@@ -3058,6 +3267,33 @@ def test_shazam_rejects_unrelated_canonical_song(
     monkeypatch.setattr(populate, "urlopen", MagicMock(return_value=BytesIO(page)))
     with pytest.raises(ValueError, match="different or unknown song"):
         populate.request_url_metadata("https://www.shazam.com/song/123/track")
+
+
+def test_shazam_mismatched_page_uses_written_request(
+    tmp_path: Path,
+    release: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    source = tmp_path / "todo.txt"
+    source.write_text(
+        "Too Close par Next https://www.shazam.com/track/5878414/too-close?referrer=share\n"
+    )
+    client, network = install_lookup(monkeypatch, release, kind="track")
+    page = (
+        b'<link rel="canonical" href="https://www.shazam.com/song/999/other">'
+        b'<meta property="og:title" content="Unrelated - Artist">'
+    )
+    network.side_effect = [BytesIO(page), *list(network.side_effect)]
+
+    assert populate.main_loop(source, tmp_path / "Music")
+    assert source.read_text() == ""
+    assert len(list((tmp_path / "Music").rglob("*.yml"))) == 1
+    prompt = client.chat.completions.create.call_args_list[0].kwargs["messages"][1][
+        "content"
+    ]
+    assert prompt == "Too Close par Next"
+    assert "using the written request without Shazam metadata" in caplog.text
 
 
 def test_unavailable_popularity_keeps_request(

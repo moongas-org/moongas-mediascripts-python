@@ -1121,6 +1121,7 @@ Nirvana
 https://www.youtube.com/watch?v=vabnZ9-ex7o
 https://www.youtube.com/playlist?list=PLAYLIST_ID
 https://www.shazam.com/song/SONG_ID/SONG_SLUG
+Too Close par Next https://www.shazam.com/track/5878414/too-close?referrer=share
 ```
 
 Install the LLM extras (`uv sync --extra llm`) and configure the same
@@ -1131,12 +1132,23 @@ Existing GitHub Models environment-variable fallbacks also apply.
 track-yaml-auto-create
 track-yaml-auto-create --file "/home/brett/Git/moongas.org/moongas-collection-local/todo.txt"
 track-yaml-auto-create --file "/path/to/todo.txt" --dry-run
+track-yaml-auto-create --file "/path/to/todo.txt" --interactive
 track-yaml-auto-create --file "/path/to/todo.txt" --count 10 --sleep 5
 track-yaml-auto-create --dir "$MOONGAS_COLLECTION_ROOTDIR/data/Music/Artist"
 track-yaml-auto-create --dir "$MOONGAS_COLLECTION_ROOTDIR/data/Music/Artist/Album [1995]"
 track-yaml-auto-create --file "/path/to/todo.txt" --llm=false
 track-yaml-auto-create --file "/path/to/todo.txt" --force
 ```
+
+`--interactive` displays the proposed path and complete track YAML before each
+creation or `--force` update. Press Enter to confirm or enter `S` to skip. A
+request with any skipped tracks remains in the input file; already approved
+tracks are retained. The option also applies in directory mode. With `--dry-run`,
+the command previews changes without prompting.
+
+Progress is displayed throughout the run: track counts show creations, skips,
+updates and previews, while failures, processed items and remaining items count
+request lines or directory-mode albums. Remaining includes items beyond `--count`.
 
 After updating the package, regenerate script symlinks with
 `mediascripts --create-script-symlinks`. Remove any previously created
@@ -1227,7 +1239,9 @@ full album; YouTube video and Shazam song URLs request a single track, even
 when their URL contains `album`. A YouTube watch URL with a `list` parameter is
 a video request; use `/playlist?list=...` for the playlist. The command fetches
 public URL metadata to identify the request; inaccessible or ambiguous pages
-remain in the input file with a warning. A playlist must be identifiable as an
+remain in the input file with a warning. When a Shazam page identifies a
+different or unknown song, a line with accompanying text falls back to that
+text, with a warning; the unrelated page metadata is discarded. A playlist must be identifiable as an
 album; arbitrary mixed playlists are not imported as a collection of videos.
 Artist-only requests resolve the artist via MusicBrainz and choose the recording
 with the highest ListenBrainz total listen count; missing popularity data is an

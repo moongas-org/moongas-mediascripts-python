@@ -132,9 +132,16 @@ class _PageMetadata(HTMLParser):
             self.canonical = attributes.get("href") or ""
 
 
+class ShazamPageMismatch(ValueError):
+    """The Shazam page does not identify the requested song."""
+
+
 def request_url_metadata(text: str) -> tuple[str | None, str]:
     """Fetch metadata only from canonical URLs on supported providers."""
-    parsed = urlsplit(text.strip())
+    urls = re.findall(r"https?://[^\s]+", text, re.IGNORECASE)
+    if len(urls) > 1:
+        raise ValueError("Request must contain at most one URL")
+    parsed = urlsplit(urls[0] if urls else text.strip())
     if "://" not in text and not parsed.netloc:
         return None, ""
     if (
@@ -246,7 +253,9 @@ def request_url_metadata(text: str) -> tuple[str | None, str]:
             or canonical_match is None
             or canonical_match.group(1) != match.group(1)
         ):
-            raise ValueError("Shazam page identifies a different or unknown song")
+            raise ShazamPageMismatch(
+                "Shazam page identifies a different or unknown song"
+            )
         return "track", f"Shazam song page title: {parser.title}"
     raise ValueError(f"Unsupported request URL host: {host}")
 
@@ -488,7 +497,15 @@ def resolve_request(
     catalogue: MusicBrainz,
 ) -> tuple[dict[str, object], str | None, str]:
     logger.info("Interpreting request with LLM")
-    url_kind, metadata = request_url_metadata(text)
+    try:
+        url_kind, metadata = request_url_metadata(text)
+    except ShazamPageMismatch as error:
+        request_text = re.sub(r"https?://[^\s]+", "", text, flags=re.IGNORECASE).strip()
+        if not request_text:
+            raise
+        logger.warning("%s; using the written request without Shazam metadata", error)
+        text = request_text
+        url_kind, metadata = "track", ""
     intent = ask_model(
         client, INTENT_PROMPT, f"{text}\n\n{metadata}" if metadata else text
     )
@@ -1395,6 +1412,27 @@ def missing_album_tracks(
     return missing
 
 
+class BatchProgress:
+    def __init__(self, total: int, unit: str) -> None:
+        self.total = total
+        self.unit = unit
+        self.created = 0
+        self.skipped = 0
+        self.failed = 0
+        self.processed = 0
+        self.updated = 0
+        self.previewed = 0
+
+    def display(self) -> None:
+        print(
+            f"Progress: tracks created={self.created} skipped={self.skipped} "
+            f"updated={self.updated} previewed={self.previewed}; "
+            f"{self.unit} failed={self.failed} processed={self.processed} "
+            f"remaining={self.total - self.processed}",
+            flush=True,
+        )
+
+
 def directory_loop(
     directory: Path,
     sleep_between_files: int = 30,
@@ -1403,6 +1441,7 @@ def directory_loop(
     dry_run: bool = False,
     count: int | None = None,
     *,
+    interactive: bool = False,
     max_attempts: int = MAX_ATTEMPTS,
     retry_delay: float = 2.0,
     max_retry_delay: float = MAX_RETRY_DELAY,
@@ -1415,6 +1454,8 @@ def directory_loop(
         max_retry_delay=max_retry_delay,
     )
     albums = scoped_album_directories(directory)
+    progress = BatchProgress(len(albums), "albums")
+    progress.display()
     logger.info(
         "Directory mode: %s; %d album(s); request files are not read",
         directory,
@@ -1453,6 +1494,7 @@ def directory_loop(
                 album_artist=artist,
             )
             missing = missing_album_tracks(prepared, album)
+            progress.skipped += len(prepared) - len(missing)
             logger.info(
                 "[%s] %d catalogue tracks; %d missing YAML files",
                 album,
@@ -1460,7 +1502,14 @@ def directory_loop(
                 len(missing),
             )
             tracks = format_tracks(missing, genre)
-            save_tracks(tracks, album, force=False, dry_run=dry_run)
+            save_tracks(
+                tracks,
+                album,
+                force=False,
+                dry_run=dry_run,
+                interactive=interactive,
+                progress=progress,
+            )
         except (APIError, *YAML_ERRORS) as error:
             logger.warning(
                 "[%s] Could not create missing album tracks: %s",
@@ -1469,6 +1518,10 @@ def directory_loop(
                 exc_info=logger.isEnabledFor(logging.DEBUG),
             )
             succeeded = False
+            progress.failed += 1
+        finally:
+            progress.processed += 1
+            progress.display()
     return succeeded
 
 
@@ -1611,8 +1664,12 @@ def save_tracks(
     destination: Path,
     force: bool = False,
     dry_run: bool = False,
-) -> None:
+    *,
+    interactive: bool = False,
+    progress: BatchProgress | None = None,
+) -> bool:
     created = updated = skipped = unchanged = previewed = 0
+    all_confirmed = True
     pending: list[tuple[Path, str, bool]] = []
     for path, content in tracks:
         if not path.resolve().is_relative_to(destination.resolve()):
@@ -1629,6 +1686,9 @@ def save_tracks(
         if exists and not force:
             logger.info("Skipping existing track YAML: %s", path)
             skipped += 1
+            if progress is not None:
+                progress.skipped += 1
+                progress.display()
             continue
         if exists:
             logger.info(
@@ -1647,12 +1707,35 @@ def save_tracks(
         if original_text == content:
             logger.info("Track YAML unchanged: %s", path)
             unchanged += 1
+            if progress is not None:
+                progress.skipped += 1
+                progress.display()
             continue
         show_yaml_file_diff(path, original_text, content)
         if dry_run:
             logger.info("[dry-run] Would save %s", path)
             previewed += 1
+            if progress is not None:
+                progress.previewed += 1
+                progress.display()
             continue
+        if interactive:
+            print(f"Proposed path: {path}\nProposed track YAML:\n{content}")
+            while True:
+                response = (
+                    input("Press ENTER to confirm, press 'S' to skip: ").strip().lower()
+                )
+                if response in {"", "s"}:
+                    break
+                print("Please press ENTER or enter S.")
+            if response == "s":
+                logger.info("Skipped track YAML by request: %s", path)
+                skipped += 1
+                if progress is not None:
+                    progress.skipped += 1
+                    progress.display()
+                all_confirmed = False
+                continue
         existing_album = path.parent.is_dir()
         if not existing_album:
             logger.info("Creating missing artist/album directories: %s", path.parent)
@@ -1672,9 +1755,15 @@ def save_tracks(
         logger.info("Saved track YAML: %s", path)
         if exists:
             updated += 1
+            if progress is not None:
+                progress.updated += 1
             logger.info("Original track YAML backed up to %s", backup)
         else:
             created += 1
+            if progress is not None:
+                progress.created += 1
+        if progress is not None:
+            progress.display()
     logger.info(
         "Track file summary: %d created, %d updated, %d skipped, %d unchanged, %d previewed",
         created,
@@ -1683,6 +1772,7 @@ def save_tracks(
         unchanged,
         previewed,
     )
+    return all_confirmed
 
 
 def input_lines(path: Path, lines: list[str]) -> Iterator[tuple[int, str]]:
@@ -1752,6 +1842,7 @@ def main_loop(
     count: int | None = None,
     *,
     target_dir: Path | None = None,
+    interactive: bool = False,
     max_attempts: int = MAX_ATTEMPTS,
     retry_delay: float = 2.0,
     max_retry_delay: float = MAX_RETRY_DELAY,
@@ -1768,6 +1859,7 @@ def main_loop(
             force,
             dry_run,
             count,
+            interactive=interactive,
             max_attempts=max_attempts,
             retry_delay=retry_delay,
             max_retry_delay=max_retry_delay,
@@ -1810,6 +1902,8 @@ def main_loop(
     logger.info("Reading UTF-8 request file: %s", specific_file)
     input_content = specific_file.read_bytes()
     lines = input_content.decode("utf-8-sig").splitlines(keepends=True)
+    progress = BatchProgress(sum(bool(line.strip()) for line in lines), "requests")
+    progress.display()
     update_input = llm_enabled and not dry_run and count != 0
     if update_input:
         if specific_file.is_symlink():
@@ -1825,7 +1919,7 @@ def main_loop(
     existing_index: ExistingTrackIndex | None = None
     succeeded = True
     processed = 0
-    completed = failed = listed = 0
+    completed = failed = listed = deferred = 0
     for number, text in input_lines(specific_file, lines):
         if count is not None and processed >= count:
             logger.info("Input processing limit reached: %d non-empty line(s)", count)
@@ -1834,6 +1928,8 @@ def main_loop(
             logger.info("[%s:%d] Lookup disabled: %s", specific_file, number, text)
             processed += 1
             listed += 1
+            progress.processed += 1
+            progress.display()
             continue
         if processed:
             logger.info(
@@ -1843,6 +1939,7 @@ def main_loop(
         processed += 1
         logger.info("[%s:%d] Resolving: %s", specific_file, number, text)
         line_started = time.perf_counter()
+        request_confirmed = True
         try:
             if client is None:
                 logger.info("Initializing OpenAI-compatible client")
@@ -1869,10 +1966,19 @@ def main_loop(
                 logger.info(
                     "Skipping track already present in collection: %s", existing
                 )
+                progress.skipped += 1
+                progress.display()
             else:
                 tracks = format_tracks(prepared, genre)
                 output_root = target.parent.parent.parent
-                save_tracks(tracks, output_root, force, dry_run)
+                request_confirmed = save_tracks(
+                    tracks,
+                    output_root,
+                    force,
+                    dry_run,
+                    interactive=interactive,
+                    progress=progress,
+                )
                 if existing_index is not None and not dry_run:
                     for path, _ in tracks:
                         actual = path if path.exists() else path.with_suffix(".yaml")
@@ -1898,6 +2004,7 @@ def main_loop(
             )
             succeeded = False
             failed += 1
+            progress.failed += 1
         except (APIError, *YAML_ERRORS) as error:
             logger.warning(
                 "[%s:%d] Could not populate %r: %s",
@@ -1909,7 +2016,16 @@ def main_loop(
             )
             succeeded = False
             failed += 1
+            progress.failed += 1
         else:
+            if not request_confirmed:
+                deferred += 1
+                logger.info(
+                    "[%s:%d] Request retained after skipped track(s)",
+                    specific_file,
+                    number,
+                )
+                continue
             if update_input:
                 # Abort on queue-write errors rather than processing more lines with stale state.
                 input_content = remove_processed_line(
@@ -1923,13 +2039,17 @@ def main_loop(
                 time.perf_counter() - line_started,
                 len(prepared),
             )
+        finally:
+            progress.processed += 1
+            progress.display()
     logger.info(
-        "Batch complete in %.2fs: %d processed, %d completed, %d failed, %d listed (lookup disabled)",
+        "Batch complete in %.2fs: %d processed, %d completed, %d failed, %d listed (lookup disabled), %d deferred",
         time.perf_counter() - started,
         processed,
         completed,
         failed,
         listed,
+        deferred,
     )
     return succeeded
 
@@ -1996,6 +2116,11 @@ def main() -> int:
         action="store_true",
         help="Resolve requests and show diffs without writing output, backups, or input-file changes.",
     )
+    parser.add_argument(
+        "--interactive",
+        action="store_true",
+        help="Review and confirm each proposed track YAML before writing it.",
+    )
     args = parser.parse_args()
     if args.sleep < 0 or (args.count is not None and args.count < 0):
         parser.error("--sleep and --count must be non-negative")
@@ -2028,6 +2153,7 @@ def main() -> int:
                     args.force,
                     args.dry_run,
                     args.count,
+                    interactive=args.interactive,
                     max_attempts=args.max_attempts,
                     retry_delay=args.retry_delay,
                     max_retry_delay=args.max_retry_delay,
@@ -2054,12 +2180,16 @@ def main() -> int:
                 args.dry_run,
                 args.count,
                 target_dir=args.dir,
+                interactive=args.interactive,
                 max_attempts=args.max_attempts,
                 retry_delay=args.retry_delay,
                 max_retry_delay=args.max_retry_delay,
             )
             else 1
         )
+    except EOFError:
+        logger.error("Batch aborted: interactive input ended before confirmation")
+        return 1
     except (APIError, *YAML_ERRORS) as error:
         logger.error(
             "Batch aborted: %s", error, exc_info=logger.isEnabledFor(logging.DEBUG)
