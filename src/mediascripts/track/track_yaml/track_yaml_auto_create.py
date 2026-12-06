@@ -589,7 +589,12 @@ def google_musicbrainz_release_ids(query: str) -> list[str]:
         if len(page) > 10_000_000:
             return ids
         html = page.decode("utf-8", errors="replace")
-        html = html.replace("\\u002f", "/").replace("\\x2f", "/").replace("%2F", "/").replace("%2f", "/")
+        html = (
+            html.replace("\\u002f", "/")
+            .replace("\\x2f", "/")
+            .replace("%2F", "/")
+            .replace("%2f", "/")
+        )
         ids.extend(
             release_id
             for release_id in re.findall(
@@ -785,6 +790,24 @@ def resolve_request(
         prompt += f"\n\nRequest parts and delimiters: {json.dumps(pieces, ensure_ascii=False)}"
     if metadata:
         prompt += f"\n\n{metadata}"
+    if explicit_album_marker:
+        parsed_request = split_artist_title_request(text)
+        if parsed_request is not None:
+            artist, title = parsed_request
+            external_release = resolve_google_album_release(artist, title, 0, catalogue)
+            if external_release is not None:
+                logger.warning(
+                    "Matched explicit album request to Google/MusicBrainz release %s",
+                    external_release.get("id"),
+                )
+                return external_release, None, ""
+            known_release = resolve_known_album_release(artist, title, catalogue)
+            if known_release is not None:
+                logger.warning(
+                    "Matched explicit album request to known verified release %s",
+                    PROF_BUTTER_RELEASE_ID,
+                )
+                return known_release, None, ""
     try:
         intent = ask_model(client, INTENT_PROMPT, prompt)
     except NoCatalogueMatch as error:
@@ -1729,10 +1752,9 @@ def resolve_known_album_release(
     title: str,
     catalogue: MusicBrainz,
 ) -> dict[str, object] | None:
-    if (
-        directory_name_key(artist) != directory_name_key("Prof")
-        or directory_name_key(title) != directory_name_key("Butter")
-    ):
+    if directory_name_key(artist) != directory_name_key("Prof") or directory_name_key(
+        title
+    ) != directory_name_key("Butter"):
         return None
     release = catalogue.get(
         f"release/{PROF_BUTTER_RELEASE_ID}",
@@ -1751,7 +1773,6 @@ def resolve_known_album_release(
         PROF_BUTTER_RELEASE_ID,
     )
     return release
-
 
 
 def resolve_known_track_album(

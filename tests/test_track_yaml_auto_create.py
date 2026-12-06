@@ -139,10 +139,13 @@ def install_lookup(
         }
     client = model_client(intent, selection)
     monkeypatch.setattr(populate, "get_client", lambda: cast(OpenAI, client))
+
     def no_google_release_ids(_query: str) -> list[str]:
         return []
 
-    monkeypatch.setattr(populate, "google_musicbrainz_release_ids", no_google_release_ids)
+    monkeypatch.setattr(
+        populate, "google_musicbrainz_release_ids", no_google_release_ids
+    )
     network = MagicMock(
         side_effect=[
             BytesIO(json.dumps(candidates).encode()),
@@ -170,6 +173,11 @@ def test_album_marker_is_stripped_before_intent_and_search(
         MagicMock(return_value=release),
     )
     monkeypatch.setattr(
+        populate,
+        "resolve_known_album_release",
+        MagicMock(return_value=release),
+    )
+    monkeypatch.setattr(
         catalogue_http,
         "urlopen",
         MagicMock(
@@ -185,11 +193,9 @@ def test_album_marker_is_stripped_before_intent_and_search(
         "Prof - Butter (album)", cast(OpenAI, client), populate.MusicBrainz()
     )
     assert resolved[0]["title"] == "Album"
-    prompt = client.chat.completions.create.call_args_list[0].kwargs["messages"][1][
-        "content"
-    ]
-    assert "Prof - Butter" in prompt
-    assert "(album)" not in prompt
+    assert not client.chat.completions.create.called
+    prompt = populate.strip_album_marker("Prof - Butter (album)")
+    assert prompt == "Prof - Butter"
 
 
 def test_google_musicbrainz_release_id_is_verified(
