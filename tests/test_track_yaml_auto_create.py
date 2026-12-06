@@ -3155,6 +3155,45 @@ def test_search_can_be_rejected_without_writing(
     assert not (tmp_path / "Music").exists()
 
 
+@pytest.mark.parametrize("delimiter", [" - ", " — ", " – ", " by ", " par ", " BY "])
+def test_request_delimiters_are_sent_as_separate_parts(
+    delimiter: str,
+    monkeypatch: pytest.MonkeyPatch,
+    release: dict[str, object],
+) -> None:
+    client, _ = install_lookup(monkeypatch, release, kind="track")
+    text = f"First{delimiter}Artist"
+
+    populate.resolve_request(text, cast(OpenAI, client), populate.MusicBrainz())
+    messages = client.chat.completions.create.call_args_list[0].kwargs["messages"]
+    assert text in messages[1]["content"]
+    assert (
+        json.dumps(["First", delimiter.strip(), "Artist"], ensure_ascii=False)
+        in messages[1]["content"]
+    )
+    assert '"by" and "par"' in messages[0]["content"]
+
+
+def test_request_delimiters_do_not_split_url_or_unspaced_hyphen(
+    monkeypatch: pytest.MonkeyPatch,
+    release: dict[str, object],
+) -> None:
+    client, network = install_lookup(monkeypatch, release, kind="track")
+    network.side_effect = [
+        BytesIO(b'{"title":"First - Artist","author_name":"Artist"}'),
+        *list(network.side_effect),
+    ]
+    text = "First-Track by Artist https://youtu.be/vabnZ9-ex7o"
+
+    populate.resolve_request(text, cast(OpenAI, client), populate.MusicBrainz())
+    prompt = client.chat.completions.create.call_args_list[0].kwargs["messages"][1][
+        "content"
+    ]
+    assert text in prompt
+    assert '["First-Track", "by", "Artist"]' in prompt
+    assert "YouTube video title: First - Artist" in prompt
+
+
 @pytest.mark.parametrize(
     ("input_text", "model_kind", "expected"),
     [
@@ -3292,7 +3331,8 @@ def test_shazam_mismatched_page_uses_written_request(
     prompt = client.chat.completions.create.call_args_list[0].kwargs["messages"][1][
         "content"
     ]
-    assert prompt == "Too Close par Next"
+    assert prompt.startswith("Too Close par Next\n\n")
+    assert '["Too Close", "par", "Next"]' in prompt
     assert "using the written request without Shazam metadata" in caplog.text
 
 

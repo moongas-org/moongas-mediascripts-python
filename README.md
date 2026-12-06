@@ -1114,6 +1114,10 @@ describes one desired track. The word `album` (case-insensitive) requests the
 entire album; an artist-only request selects that artist's most-listened track
 according to ListenBrainz:
 
+Spaced `-`, `—`, `–`, `by`, and `par` delimit request parts. For `by` and
+`par`, put the title before the artist; dash-separated requests use context to
+identify each part.
+
 ```text
 Nirvana - Come As You Are (track)
 Portishead - Dummy (album)

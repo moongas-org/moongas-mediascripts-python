@@ -85,6 +85,9 @@ Resolve informal spelling and wording. title is the requested track or album tit
 not the artist name. Default to track unless the supplied request explicitly says
 album or is described as a playlist. Use artist only when the request names an
 artist without identifying a track or album. For artist-only requests omit title.
+Treat spaced hyphen, em dash, en dash, "by", and "par" as request delimiters.
+For "by" and "par", the preceding part names the title and the following part
+names the artist. For dash delimiters, use context to identify artist and title.
 URL metadata is supplied separately; do not infer a song from the URL itself.
 If the request cannot be identified confidently, return ONLY error: <reason>.
 """
@@ -506,9 +509,14 @@ def resolve_request(
         logger.warning("%s; using the written request without Shazam metadata", error)
         text = request_text
         url_kind, metadata = "track", ""
-    intent = ask_model(
-        client, INTENT_PROMPT, f"{text}\n\n{metadata}" if metadata else text
-    )
+    request_text = re.sub(r"https?://[^\s]+", "", text, flags=re.IGNORECASE).strip()
+    pieces = re.split(r"\s+(-|—|–|by|par)\s+", request_text, flags=re.IGNORECASE)
+    prompt = text
+    if len(pieces) > 1:
+        prompt += f"\n\nRequest parts and delimiters: {json.dumps(pieces, ensure_ascii=False)}"
+    if metadata:
+        prompt += f"\n\n{metadata}"
+    intent = ask_model(client, INTENT_PROMPT, prompt)
     interpreted_kind = text_field(intent, "kind")
     if interpreted_kind not in {"track", "album", "artist"}:
         raise ValueError("Request kind must be track, album or artist")
