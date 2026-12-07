@@ -1,4 +1,5 @@
 import json
+import os
 import sys
 from email.message import Message
 from io import BytesIO
@@ -463,6 +464,7 @@ def test_offline_prints_first_tier_without_requests(
         ["--retry-delay", "0"],
         ["--max-retry-delay", "nan"],
         ["--file", "one.yml", "--dir", "directory"],
+        ["--sort", "size"],
     ],
 )
 def test_cli_rejects_invalid_options(
@@ -472,6 +474,40 @@ def test_cli_rejects_invalid_options(
     with pytest.raises(SystemExit) as error:
         musicbrainz.main()
     assert error.value.code == 2
+
+
+@pytest.mark.parametrize(
+    "sort_args, expected_sort", [([], "name"), (["--sort=mtime"], "mtime")]
+)
+def test_cli_passes_sort_option(
+    monkeypatch: pytest.MonkeyPatch,
+    sort_args: list[str],
+    expected_sort: str,
+) -> None:
+    run_mock = MagicMock(return_value=True)
+    monkeypatch.setattr(musicbrainz, "run", run_mock)
+    monkeypatch.setattr(sys, "argv", ["musicbrainz", *sort_args])
+
+    assert musicbrainz.main() == 0
+    assert run_mock.call_args.kwargs["sort"] == expected_sort
+
+
+def test_mtime_sort_processes_newest_track_first(tmp_path: Path) -> None:
+    tracks = [("a.yml", "Oldest", 1), ("b.yml", "Middle", 2), ("c.yml", "Newest", 3)]
+    for filename, title, timestamp in tracks:
+        path = tmp_path / filename
+        path.write_text(f"trackData: {{title: {title}, artist: Artist}}\n")
+        os.utime(path, (timestamp, timestamp))
+
+    catalogue = MagicMock(spec=MusicBrainz)
+    catalogue.get.return_value = {"recordings": []}
+
+    assert run(specific_dir=tmp_path, sort="mtime", catalogue=catalogue)
+    assert [call.kwargs["query"] for call in catalogue.get.call_args_list] == [
+        'recording:"Newest" AND artist:"Artist"',
+        'recording:"Middle" AND artist:"Artist"',
+        'recording:"Oldest" AND artist:"Artist"',
+    ]
 
 
 def test_saved_search_loads_with_mediascan_model(tmp_path: Path) -> None:

@@ -160,11 +160,14 @@ def run(
     max_attempts: int = MAX_ATTEMPTS,
     retry_delay: float = 2.0,
     max_retry_delay: float = MAX_RETRY_DELAY,
+    sort: str = "name",
     *,
     catalogue: MusicBrainz | None = None,
 ) -> bool:
     if count is not None and count < 0:
         raise ValueError("count must be non-negative")
+    if sort not in {"name", "mtime"}:
+        raise ValueError("sort must be 'name' or 'mtime'")
     if offline and not dry_run:
         raise ValueError("offline mode requires dry run")
     client = catalogue or MusicBrainz(
@@ -174,6 +177,8 @@ def run(
         max_retry_delay=max_retry_delay,
     )
     paths = track_files(specific_file, specific_dir)
+    if sort == "mtime" and count != 0:
+        paths = iter(sorted(paths, key=lambda path: path.stat().st_mtime, reverse=True))
     if reverse and count != 0:
         paths = iter(reversed(list(paths)))
     cached: dict[str, dict[str, object] | None] = {}
@@ -398,6 +403,12 @@ def main() -> int:
         help="Process files in reverse traversal order.",
     )
     parser.add_argument(
+        "--sort",
+        choices=("name", "mtime"),
+        default="name",
+        help="Sort by filename (default) or modification time, newest first.",
+    )
+    parser.add_argument(
         "--overwrite", action="store_true", help="Rewrite unchanged successful results."
     )
     parser.add_argument(
@@ -459,6 +470,7 @@ def main() -> int:
                 max_attempts=args.max_attempts,
                 retry_delay=args.retry_delay,
                 max_retry_delay=args.max_retry_delay,
+                sort=args.sort,
             )
             else 1
         )
