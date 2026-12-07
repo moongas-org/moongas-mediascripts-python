@@ -447,13 +447,15 @@ def infer_proposal(
         yaml_albumartist, yaml_artist = yaml_metadata
         albumartist = yaml_albumartist
         tagged_artist = tags.get("artist") or tags.get("albumartist") or ""
-        normalized_tagged = tagged_artist.strip().casefold()
-        normalized_albumartist = yaml_albumartist.strip().casefold()
-        if tagged_artist and (
-            normalized_tagged == normalized_albumartist
-            or normalized_tagged.startswith(normalized_albumartist + " ")
-            or normalized_tagged.startswith(normalized_albumartist + " ft.")
-            or normalized_tagged.startswith(normalized_albumartist + " feat.")
+        tagged_key = tagged_artist.strip().casefold()
+        albumartist_key = yaml_albumartist.strip().casefold()
+        if tagged_key and len(tagged_key) < len(albumartist_key):
+            artist = yaml_albumartist
+        elif tagged_artist and (
+            tagged_key == albumartist_key
+            or tagged_key.startswith(albumartist_key + " ")
+            or tagged_key.startswith(albumartist_key + " ft.")
+            or tagged_key.startswith(albumartist_key + " feat.")
         ):
             artist = tagged_artist
         elif yaml_artist:
