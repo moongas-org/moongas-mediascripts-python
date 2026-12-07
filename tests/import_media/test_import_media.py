@@ -184,6 +184,27 @@ def test_artist_directory_albumartist_uses_most_common_track_yaml(
     assert metadata == ("Grupo Kual?", "")
 
 
+def test_artist_yaml_primary_name_overrides_mismatched_source_artist(
+    tmp_path: Path,
+) -> None:
+    destination = tmp_path / "Music"
+    artist_dir = destination / "Grupo Kual_"
+    artist_dir.mkdir(parents=True)
+    (artist_dir / "artist.yml").write_text(
+        "artistData:\n"
+        '  artistNames: ["Grupo Kual?"]\n'
+        '  countryCode: "MX"\n'
+        '  city: ""\n'
+        '  regionCode: "MX-CMX"\n'
+        "  languageCodes: []\n",
+        encoding="utf-8",
+    )
+
+    metadata = populate.artist_directory_albumartist([destination], "Grupo Kual")
+
+    assert metadata == ("Grupo Kual?", "")
+
+
 def test_artist_directory_albumartist_skips_album_yaml(
     tmp_path: Path,
 ) -> None:

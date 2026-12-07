@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import mutagen
+from mediascan.types.artist.artist_yaml_file_loader import load_artist_yaml_file
 from mediascan.types.track.track_yaml_file_loader import load_track_yaml_file
 from mediascan.types.track.track_yaml_file_validator import load_document
 from mediascan.types.config.mediascan_config_loader import load_mediascan_config_file
@@ -186,14 +187,66 @@ def track_yaml_paths(directory: Path) -> list[Path]:
     return paths
 
 
+def artist_yaml_primary_name(artist_dir: Path) -> str | None:
+    for filename in ("artist.yml", "artist.yaml"):
+        path = artist_dir / filename
+        if not path.is_file():
+            continue
+        try:
+            artist_file = load_artist_yaml_file(path)
+            for name in artist_file.artist_data.artist_names:
+                if name.strip():
+                    return name.strip()
+        except (OSError, ValueError) as error:
+            logger.warning("Could not read artist YAML %s: %s", path, error)
+    return None
+
+
 def artist_directory_albumartist(
     roots: list[Path], artist: str
 ) -> tuple[str, str] | None:
     for root in roots:
         exact_artist_dir = exact_existing_directory_name(root, artist)
         if exact_artist_dir is None:
+            artist_dir = equivalent_existing_artist_directory(root, artist)
+        else:
+            artist_dir = root / exact_artist_dir
+        if artist_dir is None:
             continue
-        artist_dir = root / exact_artist_dir
+        counts: dict[str, int] = {}
+        artist_values: dict[str, str] = {}
+        for track_yaml in track_yaml_paths(artist_dir):
+            try:
+                loaded = load_track_yaml_file(track_yaml)
+                data = loaded.track_data
+            except (OSError, ValueError) as error:
+                logger.warning("Could not read track YAML %s: %s", track_yaml, error)
+                continue
+            albumartist = data.albumartist.strip()
+            if not albumartist:
+                continue
+            key = directory_name_key(albumartist)
+            counts[key] = counts.get(key, 0) + 1
+            artist_values[key] = albumartist
+        if counts:
+            highest = max(counts.values())
+            winners = [key for key, count in counts.items() if count == highest]
+            if len(winners) == 1:
+                winner = winners[0]
+                logger.info(
+                    "Resolved albumartist %r from track YAML metadata under %s",
+                    artist_values[winner],
+                    artist_dir,
+                )
+                return artist_values[winner], ""
+        primary_name = artist_yaml_primary_name(artist_dir)
+        if primary_name:
+            logger.info(
+                "Resolved albumartist %r from artist YAML under %s",
+                primary_name,
+                artist_dir,
+            )
+            return primary_name, ""
         counts: dict[str, int] = {}
         artist_values: dict[str, str] = {}
         for track_yaml in track_yaml_paths(artist_dir):
