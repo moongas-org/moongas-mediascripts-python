@@ -61,6 +61,7 @@ merge_track_yaml_with_media_file = ConsoleScript(
     "mediascripts.track.track_yaml.merge_track_yaml_with_media_file"
 )
 copy_medialib = ConsoleScript("mediascripts.copy.copy_medialib")
+import_media = ConsoleScript("mediascripts.import_media.import_media")
 generate_dataclasses = ConsoleScript("mediascripts.dev.generate_dataclasses")
 genre_clusters = ConsoleScript("mediascripts.stats.genre_clusters")
 list_albums = ConsoleScript("mediascripts.mediascan_db.list_albums")

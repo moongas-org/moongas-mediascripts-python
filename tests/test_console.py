@@ -28,6 +28,11 @@ def test_musicbrainz_recording_script_uses_new_name() -> None:
     assert "acoustid-musicbrainz-recordings" not in SCRIPTS
 
 
+def test_import_media_entry_point() -> None:
+    assert SCRIPTS["import-media"] == "mediascripts.console:import_media"
+    assert console.import_media.module == "mediascripts.import_media.import_media"
+
+
 def test_track_yaml_auto_create_replaces_old_entry_point() -> None:
     assert (
         SCRIPTS["track-yaml-auto-create"]

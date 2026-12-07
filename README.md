@@ -858,6 +858,23 @@ Before each copy or `--make-track-yml` write, missing destination parent
 directories are created, including artist and album directories. Dry runs
 do not create directories.
 
+## Import External Media
+
+`import-media` recursively imports media files and associated album cover images
+from external directories into the active Moongas collection:
+
+```text
+import-media --src-paths /external/Downloads /external/USB
+import-media -s /external/Downloads --dry-run
+import-media -s /external/Downloads --interactive
+import-media -s /external/Downloads --overwrite-newer
+```
+
+Album and artist names come from embedded tags first, then filename and parent
+directory context. Imports require reliable artist/albumartist, album, and year
+metadata. `--interactive` displays the full destination path and inferred tags
+before each copy. It does not create track YAML or lyrics.
+
 Use `--delete` to remove destination-only files matching the include filename
 globs, while retaining excluded paths and all directories. Files with source
 counterparts remain protected even when copying is skipped (for example, because
