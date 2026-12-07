@@ -122,6 +122,44 @@ def test_existing_track_yaml_metadata_resolves_escaped_artist_directory(
     assert metadata == ("Grupo Kual?", "Grupo Kual? ft. some guey")
 
 
+def test_mismatched_source_artist_uses_exact_track_yaml_artist(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    destination = tmp_path / "Music"
+    album_dir = destination / "Grupo Kual_" / "Musika de Barrios [2018]"
+    album_dir.mkdir(parents=True)
+    (album_dir / "05 - Venga Ese Sabor.yml").write_text(
+        "trackData:\n"
+        '  title: "Venga Ese Sabor"\n'
+        '  artist: "Grupo Kual?"\n'
+        '  albumartist: "Grupo Kual?"\n'
+        '  album: "Musika de Barrios"\n'
+        '  genre: "Hip-Hop"\n'
+        "  year: 2018\n",
+        encoding="utf-8",
+    )
+
+    source = tmp_path / "moongas-mediadl.mp3"
+    source.touch()
+    monkeypatch_tags = {
+        "artist": "Grupo Kual",
+        "album": "Musika de Barrios",
+        "title": "Venga Ese Sabor",
+        "year": "2018",
+        "tracknumber": "5",
+    }
+
+    def tagged_values(_path: Path) -> dict[str, str]:
+        return monkeypatch_tags
+
+    monkeypatch.setattr(populate, "tag_values", tagged_values)
+    proposal = populate.infer_proposal(source, destination)
+
+    assert proposal.artist == "Grupo Kual?"
+    assert proposal.albumartist == "Grupo Kual?"
+
+
 def test_artist_directory_albumartist_uses_most_common_track_yaml(
     tmp_path: Path,
 ) -> None:

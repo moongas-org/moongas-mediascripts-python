@@ -223,6 +223,27 @@ def artist_directory_albumartist(
     return None
 
 
+def equivalent_existing_artist_directory(root: Path, artist: str) -> Path | None:
+    if not root.exists():
+        return None
+    exact = exact_existing_directory_name(root, artist)
+    if exact is not None:
+        return root / exact
+    wanted = re.sub(r"[^a-z0-9]+", "", directory_name_key(artist), flags=re.IGNORECASE)
+    matches = [
+        candidate
+        for candidate in sorted(root.iterdir())
+        if candidate.is_dir()
+        and re.sub(
+            r"[^a-z0-9]+", "", directory_name_key(candidate.name), flags=re.IGNORECASE
+        )
+        == wanted
+    ]
+    if len(matches) == 1:
+        return matches[0]
+    return None
+
+
 def existing_track_yaml_metadata(
     roots: list[Path],
     artist: str,
@@ -233,10 +254,9 @@ def existing_track_yaml_metadata(
 ) -> tuple[str, str] | None:
     matches: list[tuple[str, str]] = []
     for root in roots:
-        exact_artist_dir = exact_existing_directory_name(root, artist)
-        if exact_artist_dir is None:
+        artist_dir = equivalent_existing_artist_directory(root, artist)
+        if artist_dir is None:
             continue
-        artist_dir = root / exact_artist_dir
         for candidate in sorted(artist_dir.iterdir() if artist_dir.is_dir() else []):
             if not candidate.is_dir():
                 continue
@@ -374,15 +394,19 @@ def infer_proposal(
         yaml_albumartist, yaml_artist = yaml_metadata
         albumartist = yaml_albumartist
         tagged_artist = tags.get("artist") or tags.get("albumartist") or ""
-        tagged_key = directory_name_key(tagged_artist)
-        albumartist_key = directory_name_key(yaml_albumartist)
+        normalized_tagged = tagged_artist.strip().casefold()
+        normalized_albumartist = yaml_albumartist.strip().casefold()
         if tagged_artist and (
-            tagged_key == albumartist_key
-            or tagged_key.startswith(albumartist_key + " ")
+            normalized_tagged == normalized_albumartist
+            or normalized_tagged.startswith(normalized_albumartist + " ")
+            or normalized_tagged.startswith(normalized_albumartist + " ft.")
+            or normalized_tagged.startswith(normalized_albumartist + " feat.")
         ):
             artist = tagged_artist
+        elif yaml_artist:
+            artist = yaml_artist
         else:
-            artist = yaml_artist or tagged_artist
+            artist = tagged_artist or artist
     if tracknumber is None:
         destination_name = f"{path_component(title)}{source.suffix.lower()}"
     else:
