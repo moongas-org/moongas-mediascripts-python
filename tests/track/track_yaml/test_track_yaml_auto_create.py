@@ -124,6 +124,8 @@ def install_lookup(
     release: dict[str, object],
     kind: str = "album",
     selection: str = "option: 1\ngenre: Classic Rock\n",
+    *,
+    single_track_result: bool = False,
 ) -> tuple[MagicMock, MagicMock]:
     intent = f"kind: {kind}\nartist: Artist\ntitle: Album\n"
     candidates: dict[str, object] = {"releases": [{"id": RELEASE_ID, "title": "Album"}]}
@@ -134,7 +136,18 @@ def install_lookup(
                     "id": RECORDING_ID,
                     "title": "First",
                     "releases": [{"id": RELEASE_ID}],
-                }
+                },
+                *(
+                    []
+                    if single_track_result
+                    else [
+                        {
+                            "id": OTHER_ID,
+                            "title": "Second",
+                            "releases": [{"id": RELEASE_ID}],
+                        }
+                    ]
+                ),
             ]
         }
     client = model_client(intent, selection)
@@ -276,6 +289,29 @@ def test_album_end_to_end(
     assert source.read_text(encoding="utf-8").startswith("\ufeff")
 
 
+def test_single_track_result_skips_selection_llm(
+    release: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, network = install_lookup(
+        monkeypatch,
+        release,
+        kind="track",
+        selection='error: "No convincing match exists."',
+        single_track_result=True,
+    )
+
+    resolved, recording_id, genre = populate.resolve_request(
+        "Artist - First (1982)", cast(OpenAI, client), populate.MusicBrainz()
+    )
+
+    assert resolved == release
+    assert recording_id == RECORDING_ID
+    assert genre == ""
+    assert client.chat.completions.create.call_count == 1
+    assert network.call_count == 2
+
+
 def test_track_request_only_writes_selected_recording(
     tmp_path: Path,
     release: dict[str, object],
@@ -338,16 +374,18 @@ def test_track_selection_presents_album_before_joint_credit_single(
         BytesIO(json.dumps(candidates).encode()),
         BytesIO(json.dumps(release).encode()),
     ]
+    other_album = tmp_path / "Music/Prof/Other [2000]"
+    other_album.mkdir(parents=True)
+    (other_album / "01 - Neighbor.yml").write_text(
+        "trackData:\n  genre: Classic Rock\n", encoding="utf-8"
+    )
 
     assert populate.main_loop(source, tmp_path / "Music")
     path = tmp_path / "Music/Prof/Good Time Boy [1995]/01 - Good Time Boy.yml"
     data = _track_data(path.read_text())
     assert data["albumartist"] == "Prof"
     assert data["artist"] == "Prof, Fueled by 808"
-    prompt = client.chat.completions.create.call_args_list[1].kwargs["messages"]
-    assert "prefer the earliest" in prompt[0]["content"]
-    assert '"primary-type": "Album"' in prompt[1]["content"]
-    assert '"primary-type": "Single"' not in prompt[1]["content"]
+    assert client.chat.completions.create.call_count == 1
 
 
 @pytest.mark.parametrize("rejection_stage", ["intent", "selection"])
@@ -403,7 +441,22 @@ def test_rejected_title_track_request_recovers_full_album(
                         },
                     }
                 ],
-            }
+            },
+            {
+                "id": OTHER_ID,
+                "title": "Good Time Boy (alternate)",
+                "releases": [
+                    {
+                        "id": RELEASE_ID,
+                        "date": "2026-06-26",
+                        "release-group": {
+                            "primary-type": "Album",
+                            "first-release-date": "2026-06-26",
+                            "secondary-types": [],
+                        },
+                    }
+                ],
+            },
         ]
     }
     album_result: dict[str, object] = {
@@ -565,7 +618,22 @@ def test_lyric_style_request_uses_associated_album_and_loose_track_title(
                         },
                     }
                 ],
-            }
+            },
+            {
+                "id": OTHER_ID,
+                "title": "So Sick (alternate)",
+                "releases": [
+                    {
+                        "id": RELEASE_ID,
+                        "date": "2006-02-28",
+                        "release-group": {
+                            "primary-type": "Album",
+                            "first-release-date": "2006-02-28",
+                            "secondary-types": [],
+                        },
+                    }
+                ],
+            },
         ]
     }
     network = MagicMock(
@@ -2789,7 +2857,7 @@ def test_recording_must_belong_to_search_results(
     client.chat.completions.create.side_effect = model_client(
         "kind: track\nartist: Artist\ntitle: First",
         *(
-            [f"releaseId: {RELEASE_ID}\nrecordingId: {OTHER_ID}\ngenre: Classic Rock"]
+            [f"releaseId: {RELEASE_ID}\nrecordingId: {RELEASE_ID}\ngenre: Classic Rock"]
             * populate.MAX_SELECTION_ATTEMPTS
         ),
     ).chat.completions.create.side_effect
@@ -2846,7 +2914,7 @@ def test_invalid_selection_retries_and_can_recover(
     assert network.call_count == 2
 
 
-@pytest.mark.parametrize("bad_option", ["0", "2", "true", "'1'", "-1"])
+@pytest.mark.parametrize("bad_option", ["0", "3", "true", "'1'", "-1"])
 def test_invalid_options_leave_input_unchanged(
     tmp_path: Path,
     release: dict[str, object],
@@ -3931,7 +3999,11 @@ def test_track_search_falls_back_for_compilation_credit(
     network.side_effect = [
         BytesIO(b'{"recordings": []}'),
         *([] if year_search_finds_match else [BytesIO(b'{"recordings": []}')]),
-        BytesIO(json.dumps({"recordings": [candidate]}).encode()),
+        BytesIO(
+            json.dumps(
+                {"recordings": [candidate, {**candidate, "id": OTHER_ID}]}
+            ).encode()
+        ),
         BytesIO(json.dumps(release).encode()),
     ]
     assert populate.main_loop(source, tmp_path / "Music")
@@ -4019,7 +4091,12 @@ def test_broadened_track_search_can_be_rejected(
                             "id": RECORDING_ID,
                             "title": "First",
                             "releases": [{"id": RELEASE_ID, "date": "2000"}],
-                        }
+                        },
+                        {
+                            "id": OTHER_ID,
+                            "title": "First (alternate)",
+                            "releases": [{"id": RELEASE_ID, "date": "2000"}],
+                        },
                     ]
                 }
             ).encode()
@@ -4342,7 +4419,11 @@ def test_artist_only_selects_highest_listen_count(
     monkeypatch.setattr(catalogue_http, "urlopen", network)
     monkeypatch.setattr(populate, "urlopen", network)
     monkeypatch.setattr(populate.time, "sleep", MagicMock())
+    monkeypatch.setattr(
+        populate, "infer_genre_from_neighbors", MagicMock(return_value="Classic Rock")
+    )
     assert populate.main_loop(source, tmp_path / "Music")
+    assert client.chat.completions.create.call_count == 2
     assert [path.name for path in (tmp_path / "Music").rglob("*.yml")] == [
         "01 - First.yml"
     ]

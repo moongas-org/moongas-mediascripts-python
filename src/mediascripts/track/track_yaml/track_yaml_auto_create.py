@@ -731,6 +731,14 @@ def select_catalogue_option(
     *,
     interactive: bool = False,
 ) -> tuple[str | None, str, str]:
+    if kind == "track" and len(identifiers) == 1:
+        recording_id, release_id = identifiers[0]
+        logger.info("Using sole recording/release option without LLM selection")
+        return recording_id, release_id, ""
+    logger.info(
+        "Selecting matching release%s with LLM",
+        " and recording" if kind == "track" else "",
+    )
     for attempt in range(1, MAX_SELECTION_ATTEMPTS + 1):
         selection = ask_model(client, SELECTION_PROMPT, prompt)
         genre = selection.get("genre")
@@ -1068,10 +1076,6 @@ def resolve_request(
     intent["kind"], intent["artist"], intent["title"] = kind, artist, title
     logger.info(
         "Interpreted request: kind=%s, artist=%r, title=%r", kind, artist, title
-    )
-    logger.info(
-        "Selecting matching release%s with LLM",
-        " and recording" if kind == "track" else "",
     )
     options, identifiers = selection_options(candidates, kind)
     if kind == "track":
