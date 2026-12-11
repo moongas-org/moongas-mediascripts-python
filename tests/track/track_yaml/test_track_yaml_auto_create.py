@@ -3962,12 +3962,12 @@ def test_model_title_year_is_used_for_fallback_search(
     assert search.call_args_list[1].kwargs == {"without_artist": True, "year": 1986}
 
 
-@pytest.mark.parametrize("year_search_finds_match", [True, False])
+@pytest.mark.parametrize("matched_year", [1990, 1989, 1991, None])
 def test_track_search_falls_back_for_compilation_credit(
     tmp_path: Path,
     release: dict[str, object],
     monkeypatch: pytest.MonkeyPatch,
-    year_search_finds_match: bool,
+    matched_year: int | None,
 ) -> None:
     source = tmp_path / "todo.txt"
     source.write_text('Kool DJ Red Alert - "Red Alert Chant" (1990)\n')
@@ -3996,9 +3996,10 @@ def test_track_search_falls_back_for_compilation_credit(
             }
         ],
     }
+    searched_years = [1990, 1989, 1991, None]
+    matched_index = searched_years.index(matched_year)
     network.side_effect = [
-        BytesIO(b'{"recordings": []}'),
-        *([] if year_search_finds_match else [BytesIO(b'{"recordings": []}')]),
+        *[BytesIO(b'{"recordings": []}') for _ in range(matched_index + 1)],
         BytesIO(
             json.dumps(
                 {"recordings": [candidate, {**candidate, "id": OTHER_ID}]}
@@ -4012,13 +4013,14 @@ def test_track_search_falls_back_for_compilation_credit(
         parse_qs(urlsplit(cast(Request, call.args[0]).full_url).query)["query"][0]
         for call in search_calls
     ]
-    assert queries[:2] == [
+    assert queries == [
         'artist:"Kool DJ Red Alert" AND recording:"Red Alert Chant"',
-        'recording:"Red Alert Chant" AND date:[1990 TO 1990-12-31]',
+        *[
+            'recording:"Red Alert Chant"'
+            + (f" AND date:[{year} TO {year}-12-31]" if year is not None else "")
+            for year in searched_years[: matched_index + 1]
+        ],
     ]
-    assert queries[2:] == (
-        [] if year_search_finds_match else ['recording:"Red Alert Chant"']
-    )
     selection_prompt = client.chat.completions.create.call_args_list[1].kwargs[
         "messages"
     ][1]["content"]
@@ -4051,7 +4053,7 @@ def test_broadened_search_uses_only_unambiguous_request_years(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     client = model_client(f"kind: track\nartist: Artist\ntitle: '{title}'")
-    network = MagicMock(side_effect=[BytesIO(b'{"recordings": []}') for _ in range(3)])
+    network = MagicMock(side_effect=[BytesIO(b'{"recordings": []}') for _ in range(5)])
     monkeypatch.setattr(catalogue_http, "urlopen", network)
     monkeypatch.setattr(populate.time, "sleep", MagicMock())
     with pytest.raises(populate.NoCatalogueMatch):
@@ -4060,10 +4062,16 @@ def test_broadened_search_uses_only_unambiguous_request_years(
         urlsplit(cast(Request, network.call_args_list[1].args[0]).full_url).query
     )["query"] == [expected_query]
     if "date:" in expected_query:
-        assert network.call_count == 3
-        assert parse_qs(
-            urlsplit(cast(Request, network.call_args_list[2].args[0]).full_url).query
-        )["query"] == [f'recording:"{title}"']
+        assert network.call_count == 5
+        queries = [
+            parse_qs(urlsplit(cast(Request, call.args[0]).full_url).query)["query"]
+            for call in network.call_args_list[2:]
+        ]
+        assert queries == [
+            [f'recording:"{title}" AND date:[1989 TO 1989-12-31]'],
+            [f'recording:"{title}" AND date:[1991 TO 1991-12-31]'],
+            [f'recording:"{title}"'],
+        ]
     else:
         assert network.call_count == 2
 

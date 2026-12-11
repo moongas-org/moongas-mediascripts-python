@@ -93,6 +93,11 @@ For "by" and "par", the preceding part names the title and the following part
 names the artist. For dash delimiters, use context to identify artist and title.
 URL metadata is supplied separately; do not infer a song from the URL itself.
 If the request cannot be identified confidently, return ONLY error: <reason>.
+If the title contains text indicating a year e.g. "Tu No Me Quisiste (1986)",
+strip the year and save it separately in the year field as an integer,
+so that the title title becomes clean of year information e.g. "Tu No Me Quisiste".
+If the title contains text indicating a year, version, or edition, remove it 
+entirely from the title field.
 """
 ARTIST_SELECTION_PROMPT = """Select the artist matching the request from the supplied
 MusicBrainz artist search results. Return ONLY a YAML mapping with artistId, or
@@ -1028,17 +1033,27 @@ def resolve_request(
                 logger.info(
                     "No artist-filtered recording matches; retrying without artist filter"
                 )
-                try:
-                    candidates = search_candidates(
-                        catalogue, entity, artist, title, without_artist=True, year=year
-                    )
-                except NoCatalogueMatch:
+                for search_year in (year, year - 1, year + 1, None):
                     logger.info(
-                        "No recordings found for requested year; retrying by title alone"
+                        "Retrying recording search by title with year=%s",
+                        search_year if search_year is not None else "unspecified",
                     )
-                    candidates = search_candidates(
-                        catalogue, entity, artist, title, without_artist=True
-                    )
+                    try:
+                        candidates = search_candidates(
+                            catalogue,
+                            entity,
+                            artist,
+                            title,
+                            without_artist=True,
+                            year=search_year,
+                        )
+                    except NoCatalogueMatch:
+                        if search_year is None:
+                            raise
+                    else:
+                        break
+                else:
+                    raise RuntimeError("Recording search exhausted unexpectedly")
     if kind == "track":
         for candidate in candidates:
             candidate_title = candidate.get("title")
