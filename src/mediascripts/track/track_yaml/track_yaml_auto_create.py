@@ -37,7 +37,6 @@ from mediascripts.common.cli.parse_boolean import parse_boolean
 from mediascripts.common.files import (
     album_directory,
     directory_name_key,
-    exact_existing_directory,
     exact_existing_directory_name,
     existing_directory,
     path_component,
@@ -312,9 +311,13 @@ def ask_model(client: OpenAI, system: str, prompt: str) -> dict[str, object]:
     while True:
         started = time.perf_counter()
         logger.info(
-            "Sending LLM request: model=%s, input characters=%d",
+            "Sending LLM request: model=%s, attempt=%d, input characters=%d",
             MODEL_NAME,
+            2 if retried else 1,
             len(prompt),
+        )
+        logger.info(
+            "LLM request messages: %s", json.dumps(messages, ensure_ascii=False)
         )
         response = client.chat.completions.create(
             model=MODEL_NAME,
@@ -322,10 +325,10 @@ def ask_model(client: OpenAI, system: str, prompt: str) -> dict[str, object]:
             temperature=0.2,
         )
         logger.info("LLM response received in %.2fs", time.perf_counter() - started)
-        if not response.choices or not response.choices[0].message.content:
+        raw_content = response.choices[0].message.content if response.choices else None
+        logger.info("LLM response content:\n%s", raw_content)
+        if not raw_content:
             raise ValueError("Model returned no content")
-        raw_content = response.choices[0].message.content
-        logger.debug("LLM response content:\n%s", raw_content)
         content = raw_content.strip()
         fenced = re.fullmatch(
             r"```(?:yaml|yml)?[ \t]*\r?\n(.*?)\r?\n```",
@@ -361,6 +364,10 @@ def ask_model(client: OpenAI, system: str, prompt: str) -> dict[str, object]:
     return result
 
 
+def recording_search_title(title: str) -> str:
+    return re.sub(r" \([0-9]{4}\)$", "", title)
+
+
 def search_candidates(
     catalogue: MusicBrainz,
     entity: str,
@@ -372,9 +379,10 @@ def search_candidates(
     year: int | None = None,
 ) -> list[dict[str, object]]:
     clauses = [] if without_artist else [f"artist:{lucene_phrase(artist)}"]
-    clauses.extend(
-        f"{entity}:{lucene_phrase(term)}" for term in (title_terms or [title])
-    )
+    terms = title_terms or [title]
+    if entity == "recording":
+        terms = [recording_search_title(term) for term in terms]
+    clauses.extend(f"{entity}:{lucene_phrase(term)}" for term in terms)
     if year is not None:
         clauses.append(f"date:[{year} TO {year}-12-31]")
     query = " AND ".join(clauses)
@@ -889,6 +897,9 @@ def resolve_request(
         )
     else:
         title = text_field(intent, "title")
+        if kind == "track":
+            title = recording_search_title(title)
+            intent["title"] = title
         if kind == "album" and explicit_album_marker:
             known_release = resolve_known_album_release(artist, title, catalogue)
             if known_release is not None:

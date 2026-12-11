@@ -3162,7 +3162,9 @@ def test_logging_covers_lookup_and_write_lifecycle(
         "Initializing OpenAI-compatible client",
         "Interpreting request with LLM",
         "Sending LLM request:",
+        "LLM request messages:",
         "LLM response received in",
+        "LLM response content:",
         "Interpreted request: kind=album",
         "MusicBrainz lookup:",
         "MusicBrainz response: HTTP",
@@ -3181,7 +3183,6 @@ def test_logging_covers_lookup_and_write_lifecycle(
     ]:
         assert message in caplog.text
     assert "secret-not-for-logs" not in caplog.text
-    assert "LLM response content:" not in caplog.text
     assert "MusicBrainz response content:" not in caplog.text
 
 
@@ -3506,7 +3507,7 @@ def test_model_retries_unquoted_colon_with_quoting_instructions(
     }
     client = model_client(invalid, json.dumps(expected))
 
-    with caplog.at_level(logging.WARNING):
+    with caplog.at_level(logging.INFO):
         result = populate.ask_model(
             cast(OpenAI, client), populate.INTENT_PROMPT, "request"
         )
@@ -3523,6 +3524,18 @@ def test_model_retries_unquoted_colon_with_quoting_instructions(
         in calls[1].kwargs["messages"][-1]["content"]
     )
     assert "Retrying" in caplog.text
+    request_logs = [
+        record.message.removeprefix("LLM request messages: ")
+        for record in caplog.records
+        if record.message.startswith("LLM request messages: ")
+    ]
+    assert [json.loads(entry) for entry in request_logs] == [
+        call.kwargs["messages"] for call in calls
+    ]
+    assert f"LLM response content:\n{invalid}" in caplog.text
+    assert f"LLM response content:\n{json.dumps(expected)}" in caplog.text
+    assert "attempt=1" in caplog.text
+    assert "attempt=2" in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -3831,6 +3844,54 @@ def test_empty_track_search_broadens_without_selecting_if_still_empty(
     assert queries == ['artist:"Artist" AND recording:"Album"', 'recording:"Album"']
     assert client.chat.completions.create.call_count == 1
     assert source.read_text() == "Converter - Conquerer\n"
+
+
+def test_recording_search_strips_parenthesized_year(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    network = MagicMock(return_value=BytesIO(b'{"recordings": []}'))
+    monkeypatch.setattr(catalogue_http, "urlopen", network)
+    with pytest.raises(populate.NoCatalogueMatch):
+        populate.search_candidates(
+            populate.MusicBrainz(),
+            "recording",
+            "Artist",
+            "Tu No Me Quisiste (1986)",
+            without_artist=True,
+        )
+    url = cast(Request, network.call_args.args[0]).full_url
+    assert url.endswith("query=recording%3A%22Tu+No+Me+Quisiste%22&limit=10&fmt=json")
+    assert parse_qs(urlsplit(url).query)["query"] == ['recording:"Tu No Me Quisiste"']
+
+
+@pytest.mark.parametrize(
+    ("title", "expected"),
+    [
+        ("Song (1986)", "Song"),
+        ("Song (Live) (1986)", "Song (Live)"),
+        ("Song (Live)", "Song (Live)"),
+        ("Song (19865)", "Song (19865)"),
+    ],
+)
+def test_recording_search_title(title: str, expected: str) -> None:
+    assert populate.recording_search_title(title) == expected
+
+
+def test_model_title_year_is_used_for_fallback_search(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = model_client('kind: track\nartist: Artist\ntitle: "Song (1986)"')
+    search = MagicMock(
+        side_effect=[populate.NoCatalogueMatch("no match"), RuntimeError("stop")]
+    )
+    monkeypatch.setattr(populate, "search_candidates", search)
+    with pytest.raises(RuntimeError, match="stop"):
+        populate.resolve_request(
+            "Artist - Song (1986)", cast(OpenAI, client), populate.MusicBrainz()
+        )
+    assert search.call_args_list[0].args[3] == "Song"
+    assert search.call_args_list[1].args[3] == "Song"
+    assert search.call_args_list[1].kwargs == {"without_artist": True, "year": 1986}
 
 
 @pytest.mark.parametrize("year_search_finds_match", [True, False])

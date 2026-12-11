@@ -1151,6 +1151,8 @@ Too Close par Next https://www.shazam.com/track/5878414/too-close?referrer=share
 Install the LLM extras (`uv sync --extra llm`) and configure the same
 `LLM_BASE_URL`, `LLM_API_KEY`, and `LLM_MODEL` settings described above.
 Existing GitHub Models environment-variable fallbacks also apply.
+INFO logs include the full messages sent to the LLM and its responses, which may
+contain request details or other sensitive information.
 
 ```bash
 track-yaml-auto-create
