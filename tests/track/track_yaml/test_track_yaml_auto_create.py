@@ -705,11 +705,18 @@ def test_butter_albumartist_is_primary_artist_on_every_track() -> None:
     assert tracks[1][1]["artist"] == "Prof & Ren"
 
 
+@pytest.mark.parametrize("artist_directory", ["Kool DJ Red Alert", "KOOL dj RED alert"])
+@pytest.mark.parametrize("matching_root_first", [True, False])
 def test_request_artist_hint_prefers_exact_existing_directory(
     tmp_path: Path,
+    artist_directory: str,
+    matching_root_first: bool,
 ) -> None:
     (tmp_path / "Red Alert").mkdir()
-    (tmp_path / "Kool DJ Red Alert").mkdir()
+    (tmp_path / artist_directory).mkdir()
+    other_root = tmp_path / "other"
+    other_root.mkdir()
+    roots = [tmp_path, other_root] if matching_root_first else [other_root, tmp_path]
     release: dict[str, object] = {
         "title": "Dj Red Alert's Propmaster Dancehall Show",
         "date": "1994-03-29",
@@ -734,13 +741,13 @@ def test_request_artist_hint_prefers_exact_existing_directory(
         release,
         RECORDING_ID,
         tmp_path,
-        roots=[tmp_path],
+        roots=roots,
         artist_hint="Kool DJ Red Alert",
     )
 
     assert tracks[0][1]["artist"] == "Red Alert"
-    assert tracks[0][1]["albumartist"] == "Kool DJ Red Alert"
-    assert tracks[0][0].is_relative_to(tmp_path / "Kool DJ Red Alert")
+    assert tracks[0][1]["albumartist"] == artist_directory
+    assert tracks[0][0].is_relative_to(tmp_path / artist_directory)
 
 
 def test_known_ne_yo_release_id_resolves_so_sick(
@@ -3996,7 +4003,7 @@ def test_track_search_falls_back_for_compilation_credit(
             }
         ],
     }
-    searched_years = [1990, 1989, 1991, None]
+    searched_years: list[int | None] = [1990, 1989, 1991, None]
     matched_index = searched_years.index(matched_year)
     network.side_effect = [
         *[BytesIO(b'{"recordings": []}') for _ in range(matched_index + 1)],

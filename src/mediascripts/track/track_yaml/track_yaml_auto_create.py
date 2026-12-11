@@ -134,6 +134,8 @@ release-group first-release date and the earliest release date for that group;
 avoid later reissues when an original release is supplied.
 For an album, choose a complete release, not a recording or release group.
 If no convincing match exists, return ONLY error: <reason>. If genre is unknown, omit it.
+Avoid various artists releases, and instead prefer releases where the requested artist is clearly identified as the main album artist.
+Prefer the oldest release which is a relatively convincing match.
 """
 
 infer_genre_from_neighbors = partial(
@@ -1350,7 +1352,7 @@ def prepare_tracks(
     if artist_hint:
         for root in roots if roots is not None else [destination]:
             hint_artist = exact_existing_directory_name(root, artist_hint)
-            if hint_artist != artist_hint:
+            if hint_artist is not None:
                 break
     albumartist = (
         album_artist
