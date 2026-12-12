@@ -716,6 +716,7 @@ the source `Various Artists` directory, not placed at the top of `data`.
 ```bash
 move-from-various-artists -n
 move-from-various-artists --dir /collection/data
+move-from-various-artists --interactive
 move-from-various-artists --count 10 --sleep 2
 move-from-various-artists -n --sleep 10 --max-attempts 8 --retry-delay 30 --max-retry-delay 300
 ```
@@ -723,6 +724,8 @@ move-from-various-artists -n --sleep 10 --max-attempts 8 --retry-delay 30 --max-
 Changes are made by default; `-n` / `--dry-run` performs the same online lookup
 and previews moves and YAML changes without writing anything. `-c` / `--count`
 optionally limits successful moves (or dry-run previews); the default is unlimited.
+Use `--interactive` to confirm each move after reviewing its preview; press Enter
+to move or `S` to skip. Dry runs do not prompt, even with `--interactive`.
 Skipped tracks do not consume the limit, and 0 processes nothing. Use `--count 1`
 to stop after one successful move. Each discovered track is attempted once;
 unidentifiable or colliding tracks are left in place rather than retried

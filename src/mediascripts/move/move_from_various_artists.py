@@ -521,7 +521,8 @@ def move_track(
     *,
     artist_root: Path,
     dry_run: bool = False,
-) -> Path:
+    interactive: bool = False,
+) -> Path | None:
     source_yaml = yaml_sidecar(path.parent, path.stem)
     files = sorted(
         candidate
@@ -628,6 +629,17 @@ def move_track(
         show_yaml_file_diff(album_yaml, album_original or "", album_content)
     if dry_run:
         return target_yaml
+    if interactive:
+        print(f"Move {path} -> {destination}")
+        while True:
+            response = (
+                input("Press ENTER to confirm, press 'S' to skip: ").strip().lower()
+            )
+            if response in {"", "s"}:
+                break
+            print("Please press ENTER or enter S.")
+        if response == "s":
+            return None
 
     created_directories: list[Path] = []
     published: list[Path] = []
@@ -745,6 +757,7 @@ def move_from_various_artists(
     data_root: Path,
     *,
     dry_run: bool = False,
+    interactive: bool = False,
     count: int | None = None,
     sleep: float = MIN_SLEEP,
     max_attempts: int = 6,
@@ -834,12 +847,13 @@ def move_from_various_artists(
                 skipped,
             )
             try:
-                move_track(
+                moved = move_track(
                     path,
                     data_root,
                     catalogue,
                     artist_root=source.parent,
                     dry_run=dry_run,
+                    interactive=interactive,
                 )
             except (ValueError, YAMLError, UnicodeError, FileExistsError) as error:
                 skipped += 1
@@ -861,6 +875,10 @@ def move_from_various_artists(
                     dry_run,
                 )
                 raise
+            if moved is None:
+                skipped += 1
+                logger.info("[%s] Move skipped by user", path)
+                continue
             processed += 1
             if dry_run:
                 previewed_tracks.add(key)
@@ -915,6 +933,11 @@ def main() -> int:
         "--dry-run",
         action="store_true",
         help="Preview moves without changing any files.",
+    )
+    parser.add_argument(
+        "--interactive",
+        action="store_true",
+        help="Confirm each proposed move; skipped moves are left untouched.",
     )
     parser.add_argument(
         "-c",
@@ -976,6 +999,7 @@ def main() -> int:
         move_from_various_artists(
             directory,
             dry_run=args.dry_run,
+            interactive=args.interactive,
             count=args.count,
             sleep=args.sleep,
             max_attempts=args.max_attempts,
