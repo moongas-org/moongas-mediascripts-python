@@ -929,7 +929,7 @@ while processing continues.
 `cover-images-auto-download` scans valid album directories under
 `$MOONGAS_COLLECTION_ROOTDIR/data` for albums missing a cover image. An album
 is covered when its directory contains a file with basename `cover` and a
-`.jpg` or `.webp` extension. Use `--source musicbrainz` to look up release
+`.jpg` or `.webp` extension. The default lookup source is MusicBrainz, which looks up release
 groups by artist and title, preferring the requested year, and download
 artwork from Cover Art Archive. It checks the release group's JSON artwork
 listing first, preferring front art over `Single`, `Other`, or untagged art.
@@ -952,18 +952,26 @@ album is counted as failed and the batch continues with the next album. The
 command still returns a nonzero exit status if any album failed. The batch
 stops if the server requests a wait longer than two minutes.
 
+Before using the selected lookup source, the downloader loads track YAML files
+with mediascan and checks the recording IDs in `trackIdData.musicBrainzData`.
+It browses their releases, preferring matching album titles before other
+ID-linked releases. It tries all local recording IDs before falling back to the selected source. Streaming
+entries and `mediaFileData` are not used for this lookup. Google and LLM name
+correction are only started when the local IDs do not yield usable artwork.
+
 The downloader uses the first name in `artistData.artistNames` from the
 artist directory's `artist.yml` (for example, `AC/DC`), falling back to the
 directory name if the file is missing or has no usable primary name.
 
-Opt in with `--source musicbrainz --correct-metadata` to send the
+By default, MusicBrainz lookup sends the
 artist name, folder-derived release title, and year to your configured LLM
 (`LLM_BASE_URL`, `LLM_API_KEY`, and `LLM_MODEL`). The script tries the
 corrected names first, keeping the artist name from `artist.yml` when present, then uses
 the original names if the model fails or MusicBrainz finds no matching
-release group. This changes only the search, not your saved metadata.
+release group. This changes only the search, not your saved metadata. Use
+`--no-llm-correct` to skip this correction and avoid sending the metadata to the LLM.
 
-The default `--source google` uses headless Chromium to search Google Images
+The optional `--lookup-source google` uses headless Chromium to search Google Images
 with the **Large** size filter and a query like
 `<artist> <album> (<year> album) album cover art image`. The script takes up
 to five original image URLs from the results, not from an LLM.
@@ -978,9 +986,10 @@ If so, `explicitCover` is set to `true`, with the original backed up to
 uv sync --extra cover-search --extra llm
 uv run --extra cover-search --extra llm python -m playwright install chromium
 
-uv run --extra llm cover-images-auto-download --source musicbrainz --no-explicit-check --dry-run --count 1
-uv run --extra llm cover-images-auto-download --source musicbrainz --correct-metadata --no-explicit-check --dry-run --count 1
-uv run --extra llm cover-images-auto-download --source musicbrainz --no-explicit-check
+uv run --extra llm cover-images-auto-download --lookup-source musicbrainz --no-explicit-check --dry-run --count 1
+uv run --extra llm cover-images-auto-download --lookup-source musicbrainz --no-llm-correct --no-explicit-check --dry-run --count 1
+uv run --extra llm cover-images-auto-download --lookup-source musicbrainz --no-explicit-check
+uv run --extra cover-search --extra llm cover-images-auto-download --lookup-source google
 cover-images-auto-download --dry-run          # search and download without saving
 cover-images-auto-download --dir "/music/Artist/Album [1999]"
 cover-images-auto-download --llm=false        # only report albums missing covers
@@ -992,10 +1001,10 @@ processed; `-q`/`--quiet` suppresses the progress bar. Downloads failing for
 individual URLs are logged and the next candidate is tried; albums with no
 usable image are reported as failures. If Google blocks automated requests,
 requires consent, or no longer shows a recognizable results grid, the batch
-stops rather than repeatedly querying Google; rerun with `--source musicbrainz`
+stops rather than repeatedly querying Google; rerun with `--lookup-source musicbrainz`
 to skip Google and process the remaining albums. `--no-explicit-check` skips
-the explicit-cover LLM check and leaves `album.yml` unchanged. Unless you also
-enable `--correct-metadata`, this makes the download LLM-free.
+the explicit-cover LLM check and leaves `album.yml` unchanged. For MusicBrainz,
+also use `--no-llm-correct` to make the download LLM-free.
 
 ## Scan Media Files into Track YAML
 
