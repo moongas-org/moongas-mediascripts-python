@@ -22,6 +22,7 @@ from openai.resources.chat import Chat
 
 from mediascripts.common.cli.parse_boolean import parse_boolean
 from mediascripts.common.openai.client import MODEL_NAME, get_client
+from mediascripts.lyrics.lyrics_common import lyrics_text_path_for
 from mediascripts.track.track_yaml.track_yaml_auto_populate import (
     YAML_ERRORS,
     collection_data_path,
@@ -64,7 +65,10 @@ def is_track_yaml(path: Path) -> bool:
 
 
 def local_genre(
-    album_data: Mapping[str, object], sibling_genres: Sequence[object]
+    album_data: Mapping[str, object],
+    sibling_genres: Sequence[object],
+    *,
+    instrumental: bool = False,
 ) -> str | None:
     valid = {genre.value for genre in Genre}
     album_genres = album_data.get("genres")
@@ -72,11 +76,23 @@ def local_genre(
         choices = {
             value for value in album_genres if isinstance(value, str) and value in valid
         }
+        if instrumental and len(choices) > 1:
+            tagged = {value for value in choices if value.endswith(" (Instrumental)")}
+            if tagged:
+                choices = tagged
         if len(choices) == 1:
             return next(iter(choices))
     counts = Counter(
         value for value in sibling_genres if isinstance(value, str) and value in valid
     )
+    if instrumental and len(counts) > 1:
+        tagged = {
+            value: count
+            for value, count in counts.items()
+            if value.endswith(" (Instrumental)")
+        }
+        if tagged:
+            counts = Counter(tagged)
     if not counts:
         return None
     ranked = counts.most_common()
@@ -118,11 +134,28 @@ def album_evidence(directory: Path) -> tuple[dict[str, object], dict[Path, objec
     return album, tracks
 
 
-def model_genre(client: OpenAI, data: Mapping[str, object]) -> str:
+def is_instrumental_track(track_path: Path) -> bool:
+    lyrics_path = lyrics_text_path_for(track_path)
+    if not lyrics_path.is_file():
+        return False
+    if lyrics_path.stat().st_size < 100:
+        return True
+    return not lyrics_path.read_text(encoding="utf-8", errors="replace").strip()
+
+
+def model_genre(
+    client: OpenAI, data: Mapping[str, object], *, instrumental: bool = False
+) -> str:
+    prompt = GENRE_PROMPT
+    if instrumental:
+        prompt += (
+            " The track is instrumental; when multiple genres fit, prefer choices "
+            "ending in ' (Instrumental)'."
+        )
     response = cast(_ChatClient, client).chat.completions.create(
         model=MODEL_NAME,
         messages=[
-            {"role": "system", "content": GENRE_PROMPT},
+            {"role": "system", "content": prompt},
             {
                 "role": "user",
                 "content": json.dumps(data, ensure_ascii=False, default=str),
@@ -221,9 +254,12 @@ def main_loop(
             data = document.get("trackData", document.get("track_data"))
             if not is_mapping(data):
                 raise ValueError("Expected a trackData mapping")
+            instrumental = is_instrumental_track(path)
             album, tracks = evidence[path.parent]
             genre = local_genre(
-                album, [value for other, value in tracks.items() if other != path]
+                album,
+                [value for other, value in tracks.items() if other != path],
+                instrumental=instrumental,
             )
             if genre is None:
                 if not llm_enabled:
@@ -240,10 +276,24 @@ def main_loop(
                     time.sleep(sleep_between_files)
                 requests += 1
                 logger.info("[%s] Requesting genre from LLM model %s", path, MODEL_NAME)
-                genre = model_genre(client, data)
+                genre = model_genre(client, data, instrumental=instrumental)
                 logger.info("[%s] LLM selected genre %r", path, genre)
             else:
                 logger.info("[%s] Local evidence selected genre %r", path, genre)
+            existing_genre = data.get("genre")
+            if (
+                instrumental
+                and isinstance(existing_genre, str)
+                and existing_genre.endswith(" (Instrumental)")
+                and not genre.endswith(" (Instrumental)")
+            ):
+                logger.info(
+                    "[%s] Keeping instrumental genre %r instead of proposed genre %r",
+                    path,
+                    existing_genre,
+                    genre,
+                )
+                continue
             if data.get("genre") == genre:
                 logger.info("[%s] Genre already matches; no change", path)
                 continue

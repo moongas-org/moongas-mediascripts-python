@@ -4,6 +4,7 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
+from mediascan.types.genre.genres import Genre
 from mediascan.types.track.track_yaml_file_validator import is_mapping, load_document
 
 from mediascripts.track.track_yaml import track_yaml_genre_auto_correct as correct
@@ -34,6 +35,24 @@ def test_local_genre(
     assert correct.local_genre(album, siblings) == expected
 
 
+def test_instrumental_local_genre_prefers_instrumental_candidates() -> None:
+    instrumental = next(
+        genre.value for genre in Genre if genre.value.endswith(" (Instrumental)")
+    )
+    regular = next(
+        genre.value for genre in Genre if not genre.value.endswith(" (Instrumental)")
+    )
+
+    assert (
+        correct.local_genre({"genres": [regular, instrumental]}, [], instrumental=True)
+        == instrumental
+    )
+    assert (
+        correct.local_genre({}, [regular, instrumental], instrumental=True)
+        == instrumental
+    )
+
+
 @pytest.fixture
 def track(tmp_path: Path) -> Path:
     path = tmp_path / "Artist" / "Album [1995]" / "01 - Song.yml"
@@ -42,6 +61,65 @@ def track(tmp_path: Path) -> Path:
         '# keep comment\ntrackData:\n  artist: Artist\n  title: Song\n  genre: "Jazz"\n'
     )
     return path
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        (b"", True),
+        (b" \n\t", True),
+        (b"x" * 99, True),
+        (b"x" * 100, False),
+        (b" " * 100, True),
+    ],
+)
+def test_instrumental_detection_uses_lyrics_content_and_size(
+    track: Path, content: bytes, expected: bool
+) -> None:
+    track.with_suffix(".txt").write_bytes(content)
+    assert correct.is_instrumental_track(track) is expected
+
+
+def test_missing_lyrics_file_does_not_imply_instrumental(track: Path) -> None:
+    assert not track.with_suffix(".txt").exists()
+    assert not correct.is_instrumental_track(track)
+
+
+def test_instrumental_track_keeps_existing_instrumental_genre(
+    track: Path,
+) -> None:
+    instrumental = next(
+        genre.value for genre in Genre if genre.value.endswith(" (Instrumental)")
+    )
+    regular = next(
+        genre.value for genre in Genre if not genre.value.endswith(" (Instrumental)")
+    )
+    track.write_text(
+        f'trackData:\n  artist: Artist\n  title: Song\n  genre: "{instrumental}"\n'
+    )
+    (track.parent / "album.yml").write_text(f'albumData: {{genres: ["{regular}"]}}\n')
+    track.with_suffix(".txt").write_text(" ")
+    original = track.read_bytes()
+
+    assert correct.main_loop(specific_file=track)
+    assert track.read_bytes() == original
+    assert not track.with_name(track.name + correct.BACKUP_SUFFIX).exists()
+
+
+def test_instrumental_track_prefers_instrumental_album_genre(track: Path) -> None:
+    instrumental = next(
+        genre.value for genre in Genre if genre.value.endswith(" (Instrumental)")
+    )
+    regular = next(
+        genre.value for genre in Genre if not genre.value.endswith(" (Instrumental)")
+    )
+    (track.parent / "album.yml").write_text(
+        f'albumData: {{genres: ["{regular}", "{instrumental}"]}}\n'
+    )
+    track.with_suffix(".txt").write_bytes(b"short")
+
+    assert correct.main_loop(specific_file=track)
+    assert track_genre(track) == instrumental
 
 
 def test_local_album_genre_updates_only_genre_and_preserves_backup(
