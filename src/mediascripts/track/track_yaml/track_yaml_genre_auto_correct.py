@@ -25,7 +25,6 @@ from mediascripts.common.openai.client import MODEL_NAME, get_client
 from mediascripts.track.track_yaml.track_yaml_auto_populate import (
     YAML_ERRORS,
     collection_data_path,
-    load_input_files,
 )
 from mediascripts.track.track_yaml.track_yaml_common import (
     TextWriter,
@@ -140,6 +139,23 @@ def model_genre(client: OpenAI, data: Mapping[str, object]) -> str:
     return genre
 
 
+def discover_tracks(directory: Path, *, album_directories_only: bool) -> list[Path]:
+    logger.info("Scanning for track YAML files under %s", directory)
+    files: list[Path] = []
+    last_progress = time.monotonic()
+    for path in iter_collection_files(directory, album_directories_only):
+        if is_track_yaml(path):
+            files.append(path)
+        now = time.monotonic()
+        if now - last_progress >= 5:
+            logger.info(
+                "Scanning %s: found %d track YAML file(s)", directory, len(files)
+            )
+            last_progress = now
+    logger.info("Scan complete: found %d track YAML file(s)", len(files))
+    return sorted(files)
+
+
 def main_loop(
     sleep_between_files: int = 30,
     llm_enabled: bool = True,
@@ -152,6 +168,14 @@ def main_loop(
 ) -> bool:
     if sleep_between_files < 0 or (count is not None and count < 0):
         raise ValueError("sleep and count must be non-negative")
+    logger.info(
+        "Starting genre correction: interactive=%s dry_run=%s llm=%s sleep=%ds count=%s",
+        interactive,
+        dry_run,
+        llm_enabled,
+        sleep_between_files,
+        count if count is not None else "unlimited",
+    )
     if specific_file is not None:
         if not specific_file.is_file():
             raise ValueError(f"Specified file does not exist: {specific_file}")
@@ -159,20 +183,34 @@ def main_loop(
             raise ValueError(f"Expected a track YAML file: {specific_file}")
         files = [specific_file]
     else:
-        files = load_input_files(
+        files = discover_tracks(
             collection_data_path(specific_dir),
             album_directories_only=specific_dir is None,
         )
     if count is not None:
         files = files[:count]
-    evidence = {
-        directory: album_evidence(directory)
-        for directory in {path.parent for path in files}
-    }
+    directories = sorted({path.parent for path in files})
+    logger.info(
+        "Preparing local genre evidence for %d album directory(s)", len(directories)
+    )
+    evidence: dict[Path, tuple[dict[str, object], dict[Path, object]]] = {}
+    last_progress = time.monotonic()
+    for index, directory in enumerate(directories, 1):
+        if index == 1 or time.monotonic() - last_progress >= 5:
+            logger.info(
+                "Reading local genre evidence [%d/%d]: %s",
+                index,
+                len(directories),
+                directory,
+            )
+            last_progress = time.monotonic()
+        evidence[directory] = album_evidence(directory)
+    logger.info("Local genre evidence ready; processing %d track(s)", len(files))
     client: OpenAI | None = None
     requests = 0
     succeeded = True
-    for path in files:
+    for index, path in enumerate(files, 1):
+        logger.info("[%d/%d] Processing %s", index, len(files), path)
         try:
             original_bytes = path.read_bytes()
             original = original_bytes.decode("utf-8")
@@ -194,10 +232,20 @@ def main_loop(
                 if client is None:
                     client = get_client()
                 if requests:
+                    logger.info(
+                        "[%s] Waiting %d second(s) before LLM request",
+                        path,
+                        sleep_between_files,
+                    )
                     time.sleep(sleep_between_files)
                 requests += 1
+                logger.info("[%s] Requesting genre from LLM model %s", path, MODEL_NAME)
                 genre = model_genre(client, data)
+                logger.info("[%s] LLM selected genre %r", path, genre)
+            else:
+                logger.info("[%s] Local evidence selected genre %r", path, genre)
             if data.get("genre") == genre:
+                logger.info("[%s] Genre already matches; no change", path)
                 continue
             data["genre"] = genre
             stream = StringIO()
@@ -205,6 +253,7 @@ def main_loop(
             updated = stream.getvalue()
             show_yaml_file_diff(path, original, updated)
             if dry_run:
+                logger.info("[%s] Dry run: correction not saved", path)
                 continue
             if interactive:
                 while True:
@@ -233,6 +282,11 @@ def main_loop(
         except (OpenAIError, *YAML_ERRORS) as error:
             logger.error("[%s] Could not correct genre: %s", path, error)
             succeeded = False
+    logger.info(
+        "Genre correction complete: processed %d track(s); success=%s",
+        len(files),
+        succeeded,
+    )
     return succeeded
 
 
@@ -312,7 +366,8 @@ def main() -> int:
     logging.basicConfig(
         level=getattr(
             logging, os.environ.get("LOG_LEVEL", "INFO").upper(), logging.INFO
-        )
+        ),
+        format="%(asctime)s %(levelname)s %(message)s",
     )
     try:
         if args.clean or args.revert:

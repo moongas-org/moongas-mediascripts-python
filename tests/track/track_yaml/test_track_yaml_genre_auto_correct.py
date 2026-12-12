@@ -1,3 +1,4 @@
+import logging
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -57,6 +58,57 @@ def test_local_album_genre_updates_only_genre_and_preserves_backup(
     assert track.read_text().startswith("# keep comment\n")
     assert track.with_name(track.name + correct.BACKUP_SUFFIX).read_text() == original
     client.assert_not_called()
+
+
+def test_scan_logs_before_and_during_discovery(
+    track: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def files(directory: Path, album_directories_only: bool) -> object:
+        assert "Scanning for track YAML files" in caplog.text
+        yield track
+        yield track.parent / "album.yml"
+
+    monkeypatch.setattr(correct, "iter_collection_files", files)
+    monkeypatch.setattr(correct.time, "monotonic", MagicMock(side_effect=[0, 6, 12]))
+    with caplog.at_level(logging.INFO, logger=correct.__name__):
+        assert correct.discover_tracks(track.parent, album_directories_only=False) == [
+            track
+        ]
+    assert "found 1 track YAML file(s)" in caplog.text
+    assert "Scan complete" in caplog.text
+
+
+def test_logs_evidence_and_local_unchanged_result(
+    track: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    (track.parent / "album.yml").write_text("albumData: {genres: [Jazz]}\n")
+    with caplog.at_level(logging.INFO, logger=correct.__name__):
+        assert correct.main_loop(specific_file=track, interactive=True)
+    assert "Starting genre correction" in caplog.text
+    assert "Reading local genre evidence [1/1]" in caplog.text
+    assert "[1/1] Processing" in caplog.text
+    assert "Local evidence selected genre 'Jazz'" in caplog.text
+    assert "Genre already matches; no change" in caplog.text
+    assert "Genre correction complete" in caplog.text
+
+
+def test_logs_before_llm_request(
+    track: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    client = MagicMock()
+
+    def create(**_kwargs: object) -> MagicMock:
+        assert "Requesting genre from LLM model" in caplog.text
+        response = MagicMock()
+        response.choices[0].message.content = 'genre: "Jazz"'
+        return response
+
+    client.chat.completions.create.side_effect = create
+    monkeypatch.setattr(correct, "get_client", lambda: client)
+    with caplog.at_level(logging.INFO, logger=correct.__name__):
+        assert correct.main_loop(specific_file=track)
+    assert "LLM selected genre 'Jazz'" in caplog.text
+    assert "Genre already matches; no change" in caplog.text
 
 
 def test_cli_interactive_confirms_after_invalid_response(
