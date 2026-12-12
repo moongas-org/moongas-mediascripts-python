@@ -18,6 +18,7 @@ from mediascan.types.track.track_yaml_file_validator import (
     load_document,
 )
 from openai import OpenAI, OpenAIError
+from openai.resources.chat import Chat
 
 from mediascripts.common.cli.parse_boolean import parse_boolean
 from mediascripts.common.openai.client import MODEL_NAME, get_client
@@ -47,6 +48,11 @@ GENRE_PROMPT = (
 class _Yaml(Protocol):
     def load(self, stream: str) -> object: ...
     def dump(self, data: Mapping[str, object], stream: TextWriter) -> None: ...
+
+
+class _ChatClient(Protocol):
+    @property
+    def chat(self) -> Chat: ...
 
 
 def is_track_yaml(path: Path) -> bool:
@@ -114,7 +120,7 @@ def album_evidence(directory: Path) -> tuple[dict[str, object], dict[Path, objec
 
 
 def model_genre(client: OpenAI, data: Mapping[str, object]) -> str:
-    response = client.chat.completions.create(
+    response = cast(_ChatClient, client).chat.completions.create(
         model=MODEL_NAME,
         messages=[
             {"role": "system", "content": GENRE_PROMPT},
