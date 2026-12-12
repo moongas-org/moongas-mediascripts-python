@@ -42,6 +42,9 @@ auto_tag_media_file = ConsoleScript("mediascripts.mediafile.auto_tag_media_file"
 track_yaml_auto_populate = ConsoleScript(
     "mediascripts.track.track_yaml.track_yaml_auto_populate"
 )
+track_yaml_genre_auto_correct = ConsoleScript(
+    "mediascripts.track.track_yaml.track_yaml_genre_auto_correct"
+)
 track_yaml_auto_create = ConsoleScript(
     "mediascripts.track.track_yaml.track_yaml_auto_create"
 )

@@ -1024,6 +1024,33 @@ metadata are updated from the media file; missing tag values fall back to
 prints the proposed diff and a `meld` command without changing source files or
 backups. Normal runs preserve the previous YAML in a `.bak` file.
 
+## Auto-Correct Track YAML Genres
+
+`track-yaml-genre-auto-correct` reassesses existing and missing genres. It uses
+an unambiguous valid genre from `album.yml`, then the most common valid genre
+among sibling track YAML files. Ties and missing local evidence fall back to
+the configured LLM. All selected genres must exactly match a mediascan `Genre`
+value. Local evidence is captured before corrections are written.
+
+```bash
+track-yaml-genre-auto-correct --file "/path/to/01 - Song.yml" --dry-run
+track-yaml-genre-auto-correct --dir /path/to/music --llm=false
+track-yaml-genre-auto-correct --dir /path/to/music --interactive
+track-yaml-genre-auto-correct --count 10 --sleep 10
+track-yaml-genre-auto-correct --dir /path/to/music --revert
+track-yaml-genre-auto-correct --dir /path/to/music --clean
+```
+
+By default the command scans album directories under
+`$MOONGAS_COLLECTION_ROOTDIR/data`. `--llm=false` skips tracks without
+unambiguous local evidence. Changes are previewed before writing and backed up
+as `.genre.bak`; an existing genre backup is never overwritten. `--revert`
+restores these backups, and `--clean` removes only these backups. Both support
+`--dry-run`. With `--interactive`, review each proposed correction and press
+Enter to apply it or `S` to skip it. Dry runs and backup actions do not prompt.
+Install the LLM extras and configure a provider as described below when using
+LLM fallback.
+
 ## Auto-Populate Track YAML
 
 The track YAML commands share collection scanning, atomic file writes, and
