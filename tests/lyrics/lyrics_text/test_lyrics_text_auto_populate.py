@@ -1,6 +1,7 @@
 import sys
 from collections.abc import Iterable
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -11,6 +12,7 @@ from mediascripts.lyrics.lyrics_text import (
 from mediascripts.lyrics.lyrics_text import (
     lyrics_text_auto_populate_from_lrclib as lrclib,
 )
+from mediascripts.lyrics.lyrics_text import lyrics_text_common
 
 
 class Segment:
@@ -71,6 +73,49 @@ def setup_lrclib(
     monkeypatch.setattr(combined.random, "shuffle", keep_order)
 
 
+@pytest.mark.parametrize("entry_point", ["combined", "lrclib", "media"])
+@pytest.mark.parametrize("metadata", ["yaml", "tags"])
+def test_instrumental_genre_creates_empty_lyrics_once(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    entry_point: str,
+    metadata: str,
+) -> None:
+    track = make_track(tmp_path)
+    if metadata == "yaml":
+        track.with_suffix(".YAML").write_text(
+            "trackData:\n  genre: Jazz (iNsTrUmEnTaL)\n", encoding="utf-8"
+        )
+    else:
+
+        def fake_mutagen_file(*args: object, **kwargs: object) -> SimpleNamespace:
+            return SimpleNamespace(tags={"genre": ["Rock INSTRUMENTAL"]})
+
+        monkeypatch.setattr(lyrics_text_common.mutagen, "File", fake_mutagen_file)
+
+    def unexpected(*args: object, **kwargs: object) -> None:
+        pytest.fail("Instrumental tracks must not be looked up or transcribed")
+
+    setup_lrclib(monkeypatch, unexpected)
+    monkeypatch.setattr(lrclib, "lookup_lyrics", unexpected)
+    monkeypatch.setattr(combined, "load_transcription_model", unexpected)
+    monkeypatch.setattr(transcription, "load_transcription_model", unexpected)
+
+    def run() -> None:
+        if entry_point == "combined":
+            assert combined.main_loop(specific_file=track) == 0
+        elif entry_point == "lrclib":
+            lrclib.main_loop(0, specific_file=track)
+        else:
+            assert transcription.main_loop(specific_file=track) == 0
+
+    run()
+    assert track.with_suffix(".txt").read_bytes() == b""
+    track.with_suffix(".txt").write_text("existing lyrics", encoding="utf-8")
+    run()
+    assert track.with_suffix(".txt").read_text(encoding="utf-8") == "existing lyrics"
+
+
 def test_saves_lrclib_result_without_loading_transcription(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -98,7 +143,6 @@ def test_saves_lrclib_result_without_loading_transcription(
     "lookup_status",
     [
         lrclib.STATUS_NOT_FOUND,
-        lrclib.STATUS_INSTRUMENTAL,
         lrclib.STATUS_ERROR,
         lrclib.STATUS_RETRY,
     ],

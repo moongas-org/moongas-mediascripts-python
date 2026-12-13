@@ -27,6 +27,8 @@ from mediascripts.lyrics.lyrics_text import (
 )
 from mediascripts.lyrics.lyrics_text.lyrics_text_common import (
     TranscriptionModel,
+    create_empty_lyrics_file_if_missing,
+    has_instrumental_genre,
     has_lyrics_text,
     load_transcription_model,
     log_missing_lyrics_files,
@@ -41,7 +43,8 @@ STATUS_RETRY = lrclib.STATUS_RETRY
 
 
 def _find_tracks(
-    specific_file: Path | None, specific_dir: Path | None,
+    specific_file: Path | None,
+    specific_dir: Path | None,
 ) -> list[Path] | None:
     if specific_file is not None:
         try:
@@ -53,7 +56,9 @@ def _find_tracks(
             track_path.suffix.lower() not in MEDIA_EXTENSIONS
             and track_path.suffix.lower() not in lrclib.TRACK_YAML_EXTENSIONS
         ):
-            logger.error("Specified file is not a media track or track YAML file: %s", track_path)
+            logger.error(
+                "Specified file is not a media track or track YAML file: %s", track_path
+            )
             return None
         return [] if has_lyrics_text(track_path) else [track_path]
 
@@ -66,13 +71,17 @@ def _find_tracks(
     collection_data_path = Path(MOONGAS_COLLECTION_ROOTDIR) / "data"
     logger.info("Collection data directory: %s", collection_data_path.resolve())
     if not collection_data_path.is_dir():
-        logger.error("Collection data directory does not exist: %s", collection_data_path)
+        logger.error(
+            "Collection data directory does not exist: %s", collection_data_path
+        )
         return None
     return lrclib.find_tracks_missing_lyrics(collection_data_path)
 
 
 def _record_lookup_cache(
-    cache: dict[str, dict[str, str]], track_path: Path, lookup_status: str,
+    cache: dict[str, dict[str, str]],
+    track_path: Path,
+    lookup_status: str,
 ) -> None:
     key = str(track_path.resolve())
     if lookup_status in (STATUS_INSTRUMENTAL, STATUS_NOT_FOUND):
@@ -122,10 +131,18 @@ def main_loop(
             if has_lyrics_text(track_path):
                 final_status = STATUS_SKIPPED
                 lookup_status = STATUS_SKIPPED
+            elif has_instrumental_genre(track_path):
+                logger.info("[%s] Instrumental genre; skipping lyrics", track_path.name)
+                if create_empty_lyrics_file_if_missing(track_path):
+                    logger.info("[%s] Created empty lyrics marker", track_path.name)
+                final_status = STATUS_INSTRUMENTAL
+                lookup_status = STATUS_INSTRUMENTAL
             else:
                 cached_status = cache.get(str(track_path.resolve()), {}).get("status")
                 cached_as_skippable = lookup_enabled and lrclib.is_cached_as_skippable(
-                    cache, track_path, retry_not_found,
+                    cache,
+                    track_path,
+                    retry_not_found,
                 )
                 lookup_was_attempted = False
                 if lookup_enabled and not cached_as_skippable:
@@ -135,7 +152,9 @@ def main_loop(
                     had_lookup_request = True
                     logger.info(
                         "[%s] LRCLIB attempt %d/%d",
-                        track_path.name, attempts[track_path], lrclib.LRCLIB_MAX_ATTEMPTS,
+                        track_path.name,
+                        attempts[track_path],
+                        lrclib.LRCLIB_MAX_ATTEMPTS,
                     )
                     lookup_status = lrclib.process_track(track_path)
                     lookup_was_attempted = True
@@ -144,25 +163,31 @@ def main_loop(
                 else:
                     lookup_status = STATUS_NOT_FOUND
 
-                if lookup_status in (STATUS_SAVED, STATUS_SKIPPED):
+                if lookup_status in (STATUS_SAVED, STATUS_SKIPPED, STATUS_INSTRUMENTAL):
                     final_status = lookup_status
                 elif (
-                    transcribe_enabled
-                    and track_path.suffix.lower() in MEDIA_EXTENSIONS
+                    transcribe_enabled and track_path.suffix.lower() in MEDIA_EXTENSIONS
                 ):
                     if transcription_model is None and not model_load_failed:
                         try:
-                            transcription_model = load_transcription_model(model_name, device)
+                            transcription_model = load_transcription_model(
+                                model_name, device
+                            )
                         except (ImportError, OSError, RuntimeError, ValueError):
                             model_load_failed = True
                     if transcription_model is None:
                         final_status = STATUS_ERROR
                     else:
                         final_status = media_transcription.process_track(
-                            track_path, transcription_model, language,
+                            track_path,
+                            transcription_model,
+                            language,
                         )
                 else:
-                    if transcribe_enabled and track_path.suffix.lower() not in MEDIA_EXTENSIONS:
+                    if (
+                        transcribe_enabled
+                        and track_path.suffix.lower() not in MEDIA_EXTENSIONS
+                    ):
                         logger.info(
                             "[%s] No sibling media file available for local transcription",
                             track_path.name,
@@ -177,18 +202,21 @@ def main_loop(
                         lrclib.save_lookup_cache(cache)
 
                 if lookup_status == STATUS_RETRY and final_status not in (
-                    STATUS_SAVED, STATUS_SKIPPED,
+                    STATUS_SAVED,
+                    STATUS_SKIPPED,
                 ):
                     if attempts[track_path] < lrclib.LRCLIB_MAX_ATTEMPTS:
                         queue.append(track_path)
                         logger.warning(
                             "[%s] Deferring LRCLIB retry until after %d other track(s)",
-                            track_path.name, len(queue) - 1,
+                            track_path.name,
+                            len(queue) - 1,
                         )
                         continue
                     logger.error(
                         "[%s] Giving up on LRCLIB after %d attempts this run",
-                        track_path.name, attempts[track_path],
+                        track_path.name,
+                        attempts[track_path],
                     )
                     final_status = STATUS_ERROR
 
@@ -217,7 +245,9 @@ def main() -> int:
         help="Initial seconds between LRCLIB requests (default: 0.5); see --backoff for error delays.",
     )
     parser.add_argument(
-        "--backoff", type=lrclib.parse_backoff, default=lrclib.DEFAULT_BACKOFF_SECONDS,
+        "--backoff",
+        type=lrclib.parse_backoff,
+        default=lrclib.DEFAULT_BACKOFF_SECONDS,
         help=(
             "Seconds added to the request delay after each HTTP 4xx/5xx for the rest of the run "
             "(default: 0.5); 0 disables backoff and Retry-After delays."
@@ -253,13 +283,20 @@ def main() -> int:
         action="store_true",
         help="Query LRCLIB again for tracks previously cached as not found.",
     )
-    parser.add_argument("--model", default="small", help="faster-whisper model name or checkpoint path.")
     parser.add_argument(
-        "--language", default="en",
+        "--model", default="small", help="faster-whisper model name or checkpoint path."
+    )
+    parser.add_argument(
+        "--language",
+        default="en",
         help="Fallback lyrics language code when artist.yml has no language codes (default: en).",
     )
-    parser.add_argument("--device", help="faster-whisper device, e.g. cpu or cuda (default: auto).")
-    parser.add_argument("--cpu", action="store_true", help="Force CPU mode, overriding --device.")
+    parser.add_argument(
+        "--device", help="faster-whisper device, e.g. cpu or cuda (default: auto)."
+    )
+    parser.add_argument(
+        "--cpu", action="store_true", help="Force CPU mode, overriding --device."
+    )
     args = parser.parse_args()
 
     try:

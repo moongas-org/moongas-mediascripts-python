@@ -43,7 +43,9 @@ from mediascripts.lyrics.lyrics_common import (
 from mediascripts.lyrics.lyrics_text.lyrics_text_common import (
     TranscribedSegment,
     TranscriptionModel,
+    create_empty_lyrics_file_if_missing,
     find_tracks_missing_lyrics as find_missing_lyrics,
+    has_instrumental_genre,
     is_eligible,
     load_transcription_model,
     log_missing_lyrics_files,
@@ -92,6 +94,11 @@ def process_track(
     if not is_eligible(track_path):
         logger.info("[%s] No longer eligible; skipping", track_path)
         return STATUS_SKIPPED
+    if has_instrumental_genre(track_path):
+        logger.info("[%s] Instrumental genre; skipping transcription", track_path)
+        if create_empty_lyrics_file_if_missing(track_path):
+            logger.info("[%s] Created empty lyrics marker", track_path)
+        return STATUS_SKIPPED
     lyrics_path = lyrics_text_path_for(track_path)
     try:
         language = language_for_track(track_path, language)
@@ -101,9 +108,7 @@ def process_track(
         segments, _ = model.transcribe(str(track_path), language=language)
         content = format_lyrics(segments)
         if not save_lyrics_file_if_missing(lyrics_path, content):
-            logger.info(
-                "[%s] Lyrics text file appeared meanwhile; not overwriting", track_path
-            )
+            logger.info("[%s] Lyrics text was not saved", track_path)
             return STATUS_SKIPPED
         logger.info("[%s] Saved transcribed lyrics to %s", track_path, lyrics_path)
         return STATUS_SAVED
@@ -165,6 +170,15 @@ def main_loop(
         return 0
     if not transcribe_enabled:
         log_missing_lyrics_files(tracks)
+        return 0
+
+    instrumental_tracks = [track for track in tracks if has_instrumental_genre(track)]
+    for track in instrumental_tracks:
+        if create_empty_lyrics_file_if_missing(track):
+            logger.info("[%s] Created empty lyrics marker", track.name)
+    tracks = [track for track in tracks if not has_instrumental_genre(track)]
+    if not tracks:
+        logger.info("All tracks have instrumental genres; nothing to transcribe")
         return 0
 
     try:

@@ -82,7 +82,9 @@ from mediascripts.lyrics.lyrics_common import (
     resolve_track_file,
 )
 from mediascripts.lyrics.lyrics_text.lyrics_text_common import (
+    create_empty_lyrics_file_if_missing,
     find_tracks_missing_lyrics as find_missing_lyrics,
+    has_instrumental_genre,
     has_lyrics_text,
     log_missing_lyrics_files,
     save_lyrics_file_if_missing,
@@ -187,7 +189,9 @@ def lrclib_request(endpoint: str, params: dict[str, Any]) -> Any:
             _request_delay_seconds += _backoff_seconds
             logger.warning(
                 "LRCLIB GET %s returned HTTP %d; request delay is %g seconds",
-                endpoint, e.code, _request_delay_seconds,
+                endpoint,
+                e.code,
+                _request_delay_seconds,
             )
         if e.code == 404:
             return None
@@ -203,13 +207,17 @@ def parse_backoff(value: str) -> float:
     try:
         backoff = float(value)
     except ValueError as error:
-        raise argparse.ArgumentTypeError("backoff must be a non-negative finite number") from error
+        raise argparse.ArgumentTypeError(
+            "backoff must be a non-negative finite number"
+        ) from error
     if not math.isfinite(backoff) or backoff < 0:
         raise argparse.ArgumentTypeError("backoff must be a non-negative finite number")
     return backoff
 
 
-def reset_request_timing(initial_delay: float, backoff: float = DEFAULT_BACKOFF_SECONDS) -> None:
+def reset_request_timing(
+    initial_delay: float, backoff: float = DEFAULT_BACKOFF_SECONDS
+) -> None:
     global _request_delay_seconds, _backoff_seconds, _retry_after_seconds
     if not math.isfinite(backoff) or backoff < 0:
         raise ValueError("backoff must be a non-negative finite number")
@@ -301,6 +309,7 @@ def is_cached_as_skippable(
 
 def find_tracks_missing_lyrics(collection_data_path: Path) -> list[Path]:
     """Find media tracks in album directories without a sibling lyrics text file."""
+
     def album_tracks() -> Iterator[Path]:
         for root, _, filenames in os.walk(collection_data_path, followlinks=True):
             root_path = Path(root)
@@ -321,6 +330,11 @@ def process_track(track_path: Path) -> str:
     if has_lyrics_text(track_path):
         logger.info("[%s] Lyrics text file already exists; skipping lookup", filename)
         return STATUS_SKIPPED
+    if has_instrumental_genre(track_path):
+        logger.info("[%s] Instrumental genre; skipping lookup", filename)
+        if create_empty_lyrics_file_if_missing(track_path):
+            logger.info("[%s] Created empty lyrics marker", filename)
+        return STATUS_INSTRUMENTAL
     info = read_track_info(track_path)
     logger.info(
         "[%s] Looking up artist=%r title=%r album=%r duration=%s",
@@ -338,6 +352,8 @@ def process_track(track_path: Path) -> str:
             return STATUS_NOT_FOUND
         if record.get("instrumental"):
             logger.info("[%s] LRCLIB reports this track is instrumental", filename)
+            if create_empty_lyrics_file_if_missing(track_path):
+                logger.info("[%s] Created empty lyrics marker", filename)
             return STATUS_INSTRUMENTAL
         content = plain_lyrics_from_record(record)
         if not content:
@@ -349,9 +365,7 @@ def process_track(track_path: Path) -> str:
         logger.debug("[%s] Lyrics found:\n%s", filename, content)
 
         if not save_lyrics_file_if_missing(lyrics_path, content + "\n"):
-            logger.info(
-                "[%s] Lyrics text file appeared meanwhile; not overwriting", filename
-            )
+            logger.info("[%s] Lyrics text was not saved", filename)
             return STATUS_SKIPPED
 
         logger.info(
@@ -425,9 +439,17 @@ def main_loop(
         log_missing_lyrics_files(tracks)
         return
 
+    instrumental_tracks = [track for track in tracks if has_instrumental_genre(track)]
+    for track in instrumental_tracks:
+        if create_empty_lyrics_file_if_missing(track):
+            logger.info("[%s] Created empty lyrics marker", track.name)
+
     cache = load_lookup_cache()
     pending = [
-        t for t in tracks if not is_cached_as_skippable(cache, t, retry_not_found)
+        track
+        for track in tracks
+        if not has_instrumental_genre(track)
+        and not is_cached_as_skippable(cache, track, retry_not_found)
     ]
     random.shuffle(pending)
     logger.info(
@@ -447,7 +469,10 @@ def main_loop(
             attempts[track_path] += 1
             logger.info(
                 "[%s] Attempt %d/%d (%d other track(s) pending)",
-                track_path.name, attempts[track_path], LRCLIB_MAX_ATTEMPTS, len(queue),
+                track_path.name,
+                attempts[track_path],
+                LRCLIB_MAX_ATTEMPTS,
+                len(queue),
             )
             status = process_track(track_path)
             if status == STATUS_RETRY:
@@ -455,12 +480,14 @@ def main_loop(
                     queue.append(track_path)
                     logger.warning(
                         "[%s] Deferred until after %d pending track(s)",
-                        track_path.name, len(queue) - 1,
+                        track_path.name,
+                        len(queue) - 1,
                     )
                     continue
                 logger.error(
                     "[%s] Giving up after %d attempts this run",
-                    track_path.name, attempts[track_path],
+                    track_path.name,
+                    attempts[track_path],
                 )
                 status = STATUS_ERROR
             statuses[status] += 1
@@ -493,7 +520,9 @@ def main() -> int | None:
         help="Initial seconds between LRCLIB requests (default: 0.5); see --backoff for error delays.",
     )
     parser.add_argument(
-        "--backoff", type=parse_backoff, default=DEFAULT_BACKOFF_SECONDS,
+        "--backoff",
+        type=parse_backoff,
+        default=DEFAULT_BACKOFF_SECONDS,
         help=(
             "Seconds added to the request delay after each HTTP 4xx/5xx for the rest of the run "
             "(default: 0.5); 0 disables backoff and Retry-After delays."

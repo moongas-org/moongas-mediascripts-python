@@ -2,20 +2,29 @@
 
 import logging
 import os
+import re
 from collections.abc import Iterable
 from importlib import import_module
 from pathlib import Path
 from typing import Protocol, cast
 
+import mutagen
 import requests
+import yaml
 
 from mediascripts.lyrics.lyrics_common import (
     MEDIA_EXTENSIONS,
+    TRACK_YAML_EXTENSIONS,
     lyrics_text_path_for,
     save_lyrics_file,
 )
 
 logger = logging.getLogger(__name__)
+
+VIDEO_OUTRO_PATTERN = re.compile(
+    r"\b(?:thank\s+you(?:\s+so\s+much)?|thanks)\s+for\s+watching\b",
+    re.IGNORECASE,
+)
 
 
 class TranscribedSegment(Protocol):
@@ -149,6 +158,38 @@ def has_lyrics_text(track_path: Path) -> bool:
     return lyrics_path.exists() or lyrics_path.is_symlink()
 
 
+def has_instrumental_genre(track_path: Path) -> bool:
+    if track_path.suffix.lower() in MEDIA_EXTENSIONS:
+        try:
+            media = mutagen.File(track_path, easy=True)
+            genres = (
+                media.tags.get("genre", []) if media is not None and media.tags else []
+            )
+            if any("instrumental" in str(genre).casefold() for genre in genres):
+                return True
+        except (OSError, mutagen.MutagenError) as error:
+            logger.debug("[%s] Could not read genre tags: %s", track_path, error)
+
+    for candidate in track_path.parent.iterdir():
+        if (
+            candidate.stem != track_path.stem
+            or candidate.suffix.lower() not in TRACK_YAML_EXTENSIONS
+        ):
+            continue
+        try:
+            document = yaml.safe_load(candidate.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, yaml.YAMLError) as error:
+            logger.warning("[%s] Could not read genre metadata: %s", candidate, error)
+            continue
+        if isinstance(document, dict):
+            data = document.get("trackData", document.get("track_data"))
+            if isinstance(data, dict):
+                genre = data.get("genre")
+                if isinstance(genre, str) and "instrumental" in genre.casefold():
+                    return True
+    return False
+
+
 def is_eligible(track_path: Path) -> bool:
     return (
         track_path.is_file()
@@ -171,8 +212,16 @@ def log_missing_lyrics_files(track_paths: Iterable[Path]) -> None:
 
 
 def save_lyrics_file_if_missing(lyrics_path: Path, content: str) -> bool:
+    if VIDEO_OUTRO_PATTERN.search(content):
+        logger.warning("[%s] Rejecting lyrics containing a video outro", lyrics_path)
+        return False
     try:
         save_lyrics_file(lyrics_path, content)
     except FileExistsError:
         return False
     return True
+
+
+def create_empty_lyrics_file_if_missing(track_path: Path) -> bool:
+    lyrics_path = lyrics_text_path_for(track_path)
+    return save_lyrics_file_if_missing(lyrics_path, "")

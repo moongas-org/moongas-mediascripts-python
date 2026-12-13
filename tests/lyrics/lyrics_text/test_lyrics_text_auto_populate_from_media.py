@@ -41,6 +41,23 @@ def make_track(directory: Path, name: str = "01 - Track.mp3") -> Path:
     return track
 
 
+@pytest.mark.parametrize(
+    "outro",
+    [
+        "Thank you for watching this video.",
+        "Thank you so much for watching this video.",
+        "THANK YOU SO MUCH FOR WATCHING THIS VIDEO!",
+        "Thanks for watching!",
+    ],
+)
+def test_video_outro_is_not_saved(tmp_path: Path, outro: str) -> None:
+    lyrics_path = tmp_path / "track.txt"
+    assert not lyrics_text_common.save_lyrics_file_if_missing(
+        lyrics_path, f"A lyric line\n{outro}\n"
+    )
+    assert not lyrics_path.exists()
+
+
 def install_model(
     monkeypatch: pytest.MonkeyPatch, model: Model
 ) -> list[tuple[str, str, str]]:
