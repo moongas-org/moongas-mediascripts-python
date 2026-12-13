@@ -15,6 +15,7 @@ def test_removes_yaml_backups_through_directory_symlinks(tmp_path: Path) -> None
     (collection / "Various Artists").symlink_to(album.parent, target_is_directory=True)
     backups = [
         album / "03 - Stars On 45, Vol_ 1_ The Beatles Medley_yml.bak",
+        album / "01 Dedicated_yml_isrc-repair.bak",
         album / "track.yml.bak",
         collection / "local.yml.bak",
     ]
