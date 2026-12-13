@@ -214,5 +214,6 @@
     "whisperx",
     "Winterkalte",
     "Zamrock"
-  ]
+  ],
+  "python-envs.defaultEnvManager": "ms-python.python:venv"
 }
