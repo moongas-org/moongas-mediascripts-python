@@ -14,10 +14,11 @@ from pathlib import Path
 from typing import Protocol, cast
 
 from mediascripts.acoustid.acoustid import YAML_ERRORS, track_files
-from mediascripts.acoustid.recording_yaml import is_list, is_mapping
+from mediascripts.acoustid.recording_yaml import is_mapping
 from mediascripts.track.track_yaml.track_yaml_common import (
     TextWriter,
     save_yaml_atomically,
+    show_yaml_file_diff,
     track_yaml,
 )
 from mediascripts.youtube.client import search_url, search_videos, video_url
@@ -63,6 +64,7 @@ def run(
     force: bool = False,
     sleep: float = MIN_SLEEP,
     offline: bool = False,
+    interactive: bool = False,
 ) -> bool:
     if not math.isfinite(sleep) or sleep < MIN_SLEEP:
         raise ValueError(f"sleep must be a finite number of seconds >= {MIN_SLEEP:g}")
@@ -184,7 +186,7 @@ def run(
             yaml.dump(document, stream)
             proposed = stream.getvalue()
 
-            if dry_run:
+            if dry_run or interactive:
                 proposal_dir = Path(
                     tempfile.mkdtemp(prefix="youtube-proposal-", dir="/tmp")
                 )
@@ -196,25 +198,43 @@ def run(
                     proposal_path.unlink(missing_ok=True)
                     proposal_dir.rmdir()
                     raise
-                logger.info(
-                    "[%s] Dry run: source and backups unchanged; proposal retained at %s",
-                    path,
-                    proposal_path,
-                )
+                logger.info("[%s] Proposal retained at %s", path, proposal_path)
                 command = shlex.join(["meld", str(path.resolve()), str(proposal_path)])
-                logger.info("[%s] Diff command: %s", path, command)
-            else:
+                if interactive:
+                    show_yaml_file_diff(path, original, proposed)
+                    print(command, flush=True)
+                else:
+                    logger.info("[%s] Diff command: %s", path, command)
+            if dry_run:
+                continue
+            if interactive:
+                while True:
+                    response = (
+                        input("Press ENTER to confirm, press 'S' to skip: ")
+                        .strip()
+                        .lower()
+                    )
+                    if response in {"", "s"}:
+                        break
+                    print("Please press ENTER or enter S.")
+                if response == "s":
+                    logger.info("[%s] YouTube update skipped by user", path)
+                    continue
+                if path.read_text(encoding="utf-8") != original:
+                    raise ValueError(
+                        "Track YAML changed during confirmation; refusing to overwrite"
+                    )
 
-                def write(output: TextWriter) -> None:
-                    output.write(proposed)
+            def write(output: TextWriter) -> None:
+                output.write(proposed)
 
-                backup_path = path.with_name(path.name + ".bak")
-                save_yaml_atomically(path, write, backup_path)
-                logger.info(
-                    "[%s] Saved YouTube fields; original backed up to %s",
-                    path,
-                    backup_path,
-                )
+            backup_path = path.with_name(path.name + ".bak")
+            save_yaml_atomically(path, write, backup_path)
+            logger.info(
+                "[%s] Saved YouTube fields; original backed up to %s",
+                path,
+                backup_path,
+            )
         except YAML_ERRORS as error:
             logger.error("[%s] YouTube lookup failed: %s", path, error)
             succeeded = False
@@ -281,6 +301,11 @@ def main() -> int:
         action="store_true",
         help="With --dry-run, print search URLs without API requests.",
     )
+    parser.add_argument(
+        "--interactive",
+        action="store_true",
+        help="Review and confirm proposed YAML changes before saving.",
+    )
     args = parser.parse_args()
     if args.count is not None and args.count < 0:
         parser.error("--count must be non-negative")
@@ -303,11 +328,15 @@ def main() -> int:
                 args.force,
                 args.sleep,
                 args.offline,
+                args.interactive,
             )
             else 1
         )
     except YAML_ERRORS as error:
         logger.error("%s", error)
+        return 1
+    except EOFError:
+        logger.error("Interactive input ended before confirmation")
         return 1
     except KeyboardInterrupt:
         logger.info("Interrupted by user; exiting")
