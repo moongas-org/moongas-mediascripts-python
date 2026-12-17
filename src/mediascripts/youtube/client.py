@@ -1,6 +1,7 @@
 """YouTube Data V3 search requests and response validation."""
 
 import logging
+import time
 from typing import Any, TypedDict
 
 import requests
@@ -43,12 +44,20 @@ def search_videos(query: str, api_key: str, limit: int) -> list[YouTubeVideo]:
         "maxResults": str(max(1, min(limit, 50))),
         "key": api_key,
     }
-    logger.info(
-        "YouTube request: GET %s params=%r",
-        SEARCH_URL,
-        {**params, "key": "[REDACTED]"},
-    )
-    response = requests.get(SEARCH_URL, params=params, timeout=30)
+    while True:
+        logger.info(
+            "YouTube request: GET %s params=%r",
+            SEARCH_URL,
+            {**params, "key": "[REDACTED]"},
+        )
+        response = requests.get(SEARCH_URL, params=params, timeout=30)
+        if response.status_code != 429:
+            break
+        logger.warning(
+            "YouTube returned HTTP 429: %s; sleeping for 1 hour before retrying",
+            response.text[:500],
+        )
+        time.sleep(3600)
     if response.status_code != 200:
         raise ValueError(
             f"YouTube returned HTTP {response.status_code}: {response.text[:500]}"

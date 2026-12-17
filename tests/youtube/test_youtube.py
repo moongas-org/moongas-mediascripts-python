@@ -1,14 +1,90 @@
 from copy import deepcopy
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 
-from mediascripts.youtube import youtube
+from mediascripts.youtube import client, youtube
 from mediascripts.youtube.track_yaml import (
     count_youtube_entries,
     store_youtube_video,
 )
+
+
+def test_search_retries_rate_limits_until_success(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rate_limited = Mock(status_code=429, text="Quota exceeded")
+    success = Mock(status_code=200)
+    item = {
+        "id": {"videoId": "video-1"},
+        "snippet": {"title": "Song", "channelTitle": "Artist"},
+    }
+    success.json.return_value = {"items": [item]}
+    events = Mock()
+    request = Mock(side_effect=[rate_limited, rate_limited, success])
+    wait = Mock()
+    events.attach_mock(request, "request")
+    events.attach_mock(wait, "wait")
+    monkeypatch.setattr(client.requests, "get", request)
+    monkeypatch.setattr("time.sleep", wait)
+
+    assert client.search_videos("Song Artist", "test-key", 10) == [
+        {
+            "id": "video-1",
+            "title": "Song",
+            "channel_title": "Artist",
+            "api_data": item,
+        }
+    ]
+    expected_request = call.request(
+        client.SEARCH_URL,
+        params={
+            "part": "snippet",
+            "q": "Song Artist",
+            "type": "video",
+            "maxResults": "10",
+            "key": "test-key",
+        },
+        timeout=30,
+    )
+    assert events.mock_calls == [
+        expected_request,
+        call.wait(3600),
+        expected_request,
+        call.wait(3600),
+        expected_request,
+    ]
+
+
+def test_search_does_not_retry_other_http_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    request = Mock(return_value=Mock(status_code=500, text="Server error"))
+    wait = Mock()
+    monkeypatch.setattr(client.requests, "get", request)
+    monkeypatch.setattr("time.sleep", wait)
+
+    with pytest.raises(ValueError, match="YouTube returned HTTP 500"):
+        client.search_videos("Song Artist", "test-key", 10)
+
+    request.assert_called_once()
+    wait.assert_not_called()
+
+
+def test_search_rate_limit_wait_can_be_interrupted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    request = Mock(return_value=Mock(status_code=429, text="Quota exceeded"))
+    wait = Mock(side_effect=KeyboardInterrupt)
+    monkeypatch.setattr(client.requests, "get", request)
+    monkeypatch.setattr("time.sleep", wait)
+
+    with pytest.raises(KeyboardInterrupt):
+        client.search_videos("Song Artist", "test-key", 10)
+
+    request.assert_called_once()
+    wait.assert_called_once_with(3600)
 
 
 def test_store_unique_youtube_entries_without_isrc() -> None:

@@ -2348,6 +2348,41 @@ def test_reuses_case_and_spacing_variants_without_creating_directories(
     assert _track_data(tracks[0][1])["album"] == "The Vertigo of Bliss"
 
 
+@pytest.mark.parametrize(
+    "existing_title,release_title",
+    [
+        ("A Little Bit of Somethin'", "A Little Bit of Something"),
+        ("A Little Bit of Something", "A Little Bit of Somethin'"),
+        ("A Little Bit of Somethin\u2019", "A Little Bit of Something"),
+    ],
+)
+def test_reuses_dropped_g_album_spelling_without_creating_duplicates(
+    tmp_path: Path,
+    release: dict[str, object],
+    existing_title: str,
+    release_title: str,
+) -> None:
+    release["title"] = release_title
+    release["date"] = "2000-01-01"
+    release["release-group"] = {"first-release-date": "2000-01-01"}
+    release["artist-credit"] = [{"name": "Tommy Guerrero"}]
+    artist = tmp_path / "Tommy Guerrero"
+    album = artist / f"{existing_title} [2000]"
+    album.mkdir(parents=True)
+    other_year = artist / f"{release_title} [2001]"
+    other_year.mkdir()
+    deluxe = artist / f"{release_title} (Deluxe) [2000]"
+    deluxe.mkdir()
+
+    tracks = populate.build_tracks(release, None, "Classic Rock", tmp_path)
+    assert all(path.parent == album for path, _ in tracks)
+    populate.save_tracks(tracks, tmp_path)
+
+    assert set(artist.iterdir()) == {album, other_year, deluxe}
+    assert len(list(album.glob("*.yml"))) == 2
+    assert _track_data(tracks[0][1])["album"] == release_title
+
+
 def test_reuses_unicode_artist_and_album_case_variants(
     tmp_path: Path,
     release: dict[str, object],

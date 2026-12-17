@@ -27,9 +27,11 @@ def path_component(value: str) -> str:
 
 
 def directory_name_key(value: str) -> str:
-    """Compare collection names independently of case and filename escaping."""
+    """Compare collection names ignoring case, escaping, and explicit dropped g's."""
+    value = value.replace("’", "'").replace("´", "'")
     value = unicodedata.normalize("NFKC", value).casefold()
-    value = value.replace("&", " and ").replace("’", "'").replace("´", "'")
+    value = value.replace("&", " and ")
+    value = re.sub(r"\b([^\W\d_]+in)'(?=\W|$)", r"\1g", value)
     return re.sub(r"[\W_]+", " ", value).strip()
 
 
